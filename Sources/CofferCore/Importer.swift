@@ -94,7 +94,7 @@ public enum Importer {
     private static func make(name: String, kind: String, detail: String, material: String,
                              payload: [String: String], secrets: [String], confidence: ImportConfidence = .high) -> PreparedCredential {
         let clean = payload.filter { !$0.value.isEmpty }
-        let encoded = try! JSONSerialization.data(withJSONObject: clean, options: [.sortedKeys])
+        let encoded = (try? JSONSerialization.data(withJSONObject: clean, options: [.sortedKeys])) ?? Data()
         return PreparedCredential(name: name, kind: kind, detail: detail, fingerprint: Fingerprint.make(material),
                                   payload: encoded, secrets: secrets, confidence: confidence)
     }
@@ -125,7 +125,9 @@ public enum Importer {
         if let one = parsed as? [String: Any] {
             docs = [one]
         } else if let many = parsed as? [[String: Any]] {
-            docs = many
+            let wrapped = many.contains { ($0["profiles"] as? [[String: Any]])?.isEmpty == false }
+            let bare = many.contains { Text.field($0, ["access_key_id"]) != nil }
+            docs = wrapped ? many : (bare ? [["profiles": many]] : [])
         } else {
             return []
         }
@@ -143,7 +145,8 @@ public enum Importer {
                             payload: ["format": "aliyun", "profile": pn, "region": region, "access_key_id": key, "access_key_secret": secret],
                             secrets: [key, secret])
             }
-            found += items.filter { current.isEmpty || profiles.count == 1 || $0.name.hasSuffix("-\(current)") }
+            let matched = items.filter { current.isEmpty || profiles.count == 1 || $0.name.hasSuffix("-\(current)") }
+            found += matched.isEmpty ? items : matched
         }
         return found
     }

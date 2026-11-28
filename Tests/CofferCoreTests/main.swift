@@ -39,6 +39,17 @@ let aliyunItems = Importer.analyze(data: Data(aliyunList.utf8), source: "config.
 check(aliyunItems.count == 2 && Set(aliyunItems.map(\.kind)) == ["aliyun"], "aliyun config array splits into two")
 check(Set(aliyunItems.map(\.name)) == ["config.json-dns-1-a", "config.json-dns-2-b"], "aliyun array names stay distinct")
 
+let aliyunFlat = """
+[{"name":"chuang","access_key_id":"LTAIexample0001","access_key_secret":"placeholder-secret-0001"},{"name":"zs","access_key_id":"LTAIexample0002","access_key_secret":"placeholder-secret-0002"}]
+"""
+let flatItems = Importer.analyze(data: Data(aliyunFlat.utf8), source: "config.json-dz").0
+check(flatItems.count == 2 && Set(flatItems.map(\.name)) == ["config.json-dz-chuang", "config.json-dz-zs"], "flat aliyun profile array")
+
+let aliyunMiss = """
+{"current":"default","profiles":[{"name":"chuang","access_key_id":"LTAIexample0001","access_key_secret":"placeholder-secret-0001"},{"name":"zs","access_key_id":"LTAIexample0002","access_key_secret":"placeholder-secret-0002"}]}
+"""
+check(Importer.analyze(data: Data(aliyunMiss.utf8), source: "config.json-dz").0.count == 2, "unmatched current keeps every profile")
+
 let aws = """
 [default]
 aws_access_key_id = AKIAIOSFODNN7EXAMPLE
@@ -92,7 +103,12 @@ dir: do {
     let broker = Broker(store: store) { _ in true }
     let b64 = Data(cloudflare.utf8).base64EncodedString()
     let added = broker.handle(.addInline(name: "config-lab", label: "config.yaml", contentBase64: b64 , origin: nil, overrideName: nil, overrideKind: nil, overrideDetail: nil, authorization: "ok"))
-    check(added.ok && added.credentials.count == 1, "add inline")
+    check(added.ok && added.credentials.count == 1 && added.material == nil, "add inline")
+    let stored = broker.handle(.material(name: "config-lab"))
+    check(stored.ok && stored.material?.fields["api_token"] == "placeholder-token-0001", "material uses the stored record")
+    let listedRaw = try JSONEncoder().encode(broker.handle(.list))
+    check(!String(decoding: listedRaw, as: UTF8.self).contains("placeholder-token"), "list does not carry the token")
+    check(PeerGate.allowsMaterial(peer: 501, console: 501) && !PeerGate.allowsMaterial(peer: 502, console: 501) && !PeerGate.allowsMaterial(peer: 0, console: 0), "material only for the console user")
     let renamed = broker.handle(.update(name: "config-lab", detail: "Cloudflare lab deploy token", kind: nil, rename: nil, source: nil, authorization: "ok"))
     check(renamed.ok && renamed.credentials.first?.detail == "Cloudflare lab deploy token", "rename detail")
     let listed = broker.handle(.list)
@@ -143,12 +159,23 @@ dispatch: do {
     check(aliCmd != nil && aliCmd!.arguments("/tmp/x") == ["--config-path", "/tmp/x", "ecs", "DescribeRegions"], "aliyun 用 --config-path")
     check(!aliCmd!.arguments("/tmp/x").joined(separator: " ").contains("secret-value"), "aliyun 参数不含密钥")
     check(aliCmd!.body.contains("\"name\":\"lab\"") && !aliCmd!.body.contains("\n"), "aliyun 临时配置是单行")
+    let quoted = StoredCredential(name: "a", kind: "aliyun",
+                                  fields: ["access_key_id": "LTAIexample0001", "access_key_secret": "se\"cret\\0001", "region": "cn-hangzhou", "profile": "lab"],
+                                  secrets: [])
+    let quotedBody = Runner.prepare(quoted, command: ["aliyun", "ecs", "DescribeRegions"])?.body ?? ""
+    let quotedJSON = try JSONSerialization.jsonObject(with: Data(quotedBody.utf8)) as? [String: Any]
+    let quotedProfiles = quotedJSON?["profiles"] as? [[String: Any]]
+    check(quotedProfiles?.first?["access_key_secret"] as? String == "se\"cret\\0001", "aliyun 密钥按 JSON 转义")
 
     let aws = StoredCredential(name: "a", kind: "aws", fields: ["access_key_id": "AKIAexample0001", "access_key_secret": "secret-value-0001", "profile": "lab"], secrets: [])
     let awsCmd = Runner.prepare(aws, command: ["aws", "sts", "get-caller-identity"])
     check(awsCmd?.arguments("/tmp/x") == ["sts", "get-caller-identity"], "aws 参数不含密钥")
     check(awsCmd?.env("/tmp/x")["AWS_SHARED_CREDENTIALS_FILE"] == "/tmp/x", "aws 用凭据文件")
     check(awsCmd?.body.contains("[lab]") == true, "aws 段名用 profile")
+    let broken = StoredCredential(name: "a", kind: "aws", fields: ["access_key_id": "AKIAexample0001", "access_key_secret": "secret\naws_session_token=stolen", "profile": "lab"], secrets: [])
+    check(Runner.prepare(broken, command: ["aws", "sts", "get-caller-identity"]) == nil, "aws 密钥里的换行不写进凭据文件")
+    check(Runner.bearerHeader("tok\"en") == "header = \"Authorization: Bearer tok\\\"en\"\n", "请求头里的引号被转义")
+    check(Runner.bearerHeader("tok\nen") == nil, "请求头里的换行不写进配置")
 
     let cf = StoredCredential(name: "c", kind: "cloudflare", fields: ["api_token": "token-value-0001"], secrets: [])
     let cfCmd = Runner.prepare(cf, command: ["curl", "-sS", "https://example.test/verify"])
@@ -158,6 +185,9 @@ dispatch: do {
     let key = StoredCredential(name: "k", kind: "private-key", fields: ["document": "-----BEGIN PRIVATE KEY-----\n"], secrets: [])
     check(Runner.prepare(key, command: ["ssh-keygen", "-lf"])?.arguments("/tmp/x") == ["-l", "-f", "/tmp/x"], "私钥给 ssh-keygen -f")
     check(Runner.prepare(key, command: ["ssh", "-o", "BatchMode=yes", "user@host"])?.arguments("/tmp/x").starts(with: ["-i", "/tmp/x"]) == true, "私钥给 ssh -i")
+    let bare = StoredCredential(name: "k", kind: "private-key", fields: ["document": "-----BEGIN OPENSSH PRIVATE KEY-----\nline"], secrets: [])
+    check(Runner.prepare(bare, command: ["ssh", "user@host"])?.body.hasSuffix("\n") == true, "私钥末尾补换行")
+    check(Runner.prepare(key, command: ["ssh", "user@host"])?.body == "-----BEGIN PRIVATE KEY-----\n", "已有换行不重复补")
 
     let gh = StoredCredential(name: "t", kind: "github", fields: ["token": "ghp_exampletoken0001"], secrets: [])
     let ghCmd = Runner.prepare(gh, command: ["gh", "api", "user"])
@@ -184,6 +214,11 @@ dispatch: do {
     let secret = "LTAIexample0001abcd"
     let redacted = AuditLog.redact("key " + secret + " at " + NSHomeDirectory() + "/x")
     check(!redacted.contains(secret) && redacted.contains("[已脱敏]") && !redacted.contains(NSHomeDirectory()), "审计脱敏")
+    let plain = AuditLog.redact("seen plain-secret-0001", secrets: ["plain-secret-0001"])
+    check(!plain.contains("plain-secret-0001") && plain.contains("[已脱敏]"), "审计按本次密钥脱敏")
+    check(!AuditLog.redact("id AKIDexample0001").contains("AKIDexample0001"), "审计盖住腾讯云 SecretId")
+    let dirMode = try FileManager.default.attributesOfItem(atPath: root.path)[.posixPermissions] as? Int
+    check(dirMode == 0o700, "审计目录只有本人可进")
     let mode = try FileManager.default.attributesOfItem(atPath: file.path)[.posixPermissions] as? Int
     check(mode == 0o600, "审计文件只有本人可读")
     try FileManager.default.removeItem(at: root)

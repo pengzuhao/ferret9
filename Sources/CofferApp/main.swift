@@ -1000,9 +1000,11 @@ struct Usage {
         case "redis":
             return Usage(command: "redis-cli -h <这条的 host>", open: "redis-cli 在本机。host 在 ~/.redis/config.yaml，命令里不代填。")
         case "cloudflare":
-            return Usage(command: shown.isEmpty ? "" : "open \(shown)", open: "本机没有 wrangler。用编辑器打开原文件。")
+            return Usage(command: "ferret9 run <名称> -- curl -sS https://api.cloudflare.com/client/v4/user/tokens/verify",
+                         open: "用 ferret9 run 代发 curl。token 放进临时配置，不进参数。")
         case "feishu":
-            return Usage(command: shown.isEmpty ? "" : "open \(shown)", open: "本机没有飞书命令行。用编辑器打开原文件。")
+            return Usage(command: "ferret9 run <名称> -- curl -sS https://open.feishu.cn/open-apis/bot/v3/info",
+                         open: "用 ferret9 run 代发 curl。先换票，票不进参数。")
         case "github":
             return Usage(command: "gh auth status",
                          open: "gh 读的是钥匙串，不读这个文件。")

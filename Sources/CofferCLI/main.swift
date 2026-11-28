@@ -91,61 +91,16 @@ func parse(_ a: [String]) throws -> Request {
 }
 
 func launch(name: String, command: [String], reviewed: Bool, socket: String) throws -> Runner.Outcome {
-    let res = try Client.call(.list, socketPath: socket)
-    guard res.ok else { throw CofferError.unavailable(res.message) }
-    guard let summary = res.credentials.first(where: { $0.name == name }) else { throw CofferError.notFound(name) }
-    let probe = try Client.call(.test(name: name), socketPath: socket)
-    guard probe.ok, probe.message != "输出已拦截" else { throw CofferError.refused(probe.message) }
-    let item = try material(name: name, kind: summary.kind)
+    let res = try Client.call(.material(name: name), socketPath: socket)
+    guard res.ok, let got = res.material else {
+        throw CofferError.unavailable(res.message.isEmpty ? "没有这条凭据" : res.message)
+    }
+    let item = StoredCredential(name: got.name, kind: got.kind, fields: got.fields, secrets: got.secrets)
     let outcome = Runner.run(item: item, command: command, reviewed: reviewed, secrets: item.secrets)
     AuditLog.record(.init(time: Fingerprint.stamp(), session: sessionID(), name: name, kind: item.kind,
                            command: command.joined(separator: " "), reviewed: reviewed,
-                           status: outcome.status, output: outcome.output))
+                           status: outcome.status, output: outcome.output), secrets: item.secrets)
     return outcome
-}
-
-func material(name: String, kind: String) throws -> StoredCredential {
-    let dirs: [String]
-    switch kind {
-    case "kubeconfig": dirs = [".kube"]
-    case "aliyun": dirs = [".aliyun"]
-    case "aws": dirs = [".aws"]
-    case "cloudflare": dirs = [".cloudflare"]
-    case "feishu": dirs = [".feishu"]
-    case "private-key": dirs = [".ssh"]
-    case "github": dirs = [".github"]
-    case "tcloud": dirs = [".tcloud"]
-    default: throw CofferError.invalid("类型 \(kind) 没有代发")
-    }
-    let home = FileManager.default.homeDirectoryForCurrentUser
-    for rel in dirs {
-        if let hit = matchPrepared(name: name, in: home.appendingPathComponent(rel), depth: 0) {
-            return StoredCredential(name: name, kind: kind, fields: payloadFields(hit.payload), secrets: hit.secrets)
-        }
-    }
-    throw CofferError.notFound("源文件 " + name)
-}
-
-func matchPrepared(name: String, in dir: URL, depth: Int) -> PreparedCredential? {
-    guard depth < 4, let files = try? FileManager.default.contentsOfDirectory(at: dir, includingPropertiesForKeys: nil) else { return nil }
-    for file in files {
-        if file.lastPathComponent == "cache" || file.lastPathComponent == "http-cache" { continue }
-        var isDir: ObjCBool = false
-        guard FileManager.default.fileExists(atPath: file.path, isDirectory: &isDir) else { continue }
-        if isDir.boolValue {
-            if let hit = matchPrepared(name: name, in: file, depth: depth + 1) { return hit }
-            continue
-        }
-        guard let data = try? Data(contentsOf: file) else { continue }
-        if let hit = Importer.prepare(data: data, source: file.lastPathComponent).0.first(where: { $0.name == name }) {
-            return hit
-        }
-    }
-    return nil
-}
-
-func payloadFields(_ data: Data) -> [String: String] {
-    (try? JSONSerialization.jsonObject(with: data)) as? [String: String] ?? [:]
 }
 
 func sessionID() -> String {

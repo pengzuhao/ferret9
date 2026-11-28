@@ -16,7 +16,11 @@ do {
             defer { close(client) }
             let response: Response
             if let data = try? LocalSocket.receive(client), let req = try? Wire.decode(Request.self, from: data) {
-                response = broker.handle(req)
+                if case .material = req, !PeerGate.allows(fd: client) {
+                    response = Response(ok: false, message: "不能读取这条凭据")
+                } else {
+                    response = broker.handle(req)
+                }
             } else {
                 response = Response(ok: false, message: "请求无法识别")
             }

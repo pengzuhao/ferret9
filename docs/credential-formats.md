@@ -150,7 +150,7 @@ instances:
 
 ## tcloud
 
-JSON 对象。要同时有 `SecretId` 和 `SecretKey`，也认 `secret_id` 和 `secret_key`。`SecretKey` 至少 8 个字符。名称是 `<文件名>-tcloud`。能入库，没有代发。源文件放在 `~/.tcloud`。
+JSON 对象。要同时有 `SecretId` 和 `SecretKey`，也认 `secret_id` 和 `secret_key`。`SecretKey` 至少 8 个字符。名称是 `<文件名>-tcloud`。`ferret9 run` 代发给 `tccli`，密钥放进环境变量。源文件放在 `~/.tcloud`。
 
 ```json
 {

@@ -44,6 +44,9 @@ def protected(path):
     rel = home_path(path)
     if rel is None:
         return False
+    # 公钥不是密钥。私钥和 config 仍然拒绝。
+    if rel.startswith(".ssh" + os.sep) and rel.endswith(".pub"):
+        return False
     name = rel.split(os.sep, 1)[0]
     if name in PROTECTED or rel in SHELL_FILES:
         return True

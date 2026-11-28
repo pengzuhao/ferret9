@@ -54,6 +54,10 @@ public struct Broker {
             case .delete(let name, let auth):
                 try require(auth); try store.delete(name: name)
                 return Response(ok: true, message: "已删除 \(name)", credentials: try store.list())
+            case .material(let name):
+                let item = try store.record(name: name)
+                let material = CredentialMaterial(name: item.name, kind: item.kind, fields: item.fields, secrets: item.secrets)
+                return Response(ok: true, message: "", material: material)
             case .test(let name):
                 let result = Probe.run(try store.record(name: name))
                 if Fingerprint.containsSecret(result, secrets: try store.secrets()) {

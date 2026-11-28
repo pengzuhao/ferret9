@@ -5,12 +5,13 @@ public enum Probe {
         switch item.kind {
         case "kubeconfig": return kube(item)
         case "aliyun": return aliyun(item)
-        case "aws", "ossutil": return "已保存 \(item.kind)，第一版不代发请求"
+        case "aws": return "已保存 aws"
+        case "ossutil": return "已保存 ossutil，没有代发"
         case "cloudflare":
             let a = item.fields["account"] ?? "default"
-            return "已保存 Cloudflare \(a)，第一版不代发 API"
-        case "feishu": return "已保存飞书应用凭据，第一版不代发 API"
-        case "redis": return "已保存 Redis \(item.fields["instance"] ?? item.name)，第一版不代发连接"
+            return "已保存 Cloudflare \(a)"
+        case "feishu": return "已保存飞书应用凭据"
+        case "redis": return "已保存 Redis \(item.fields["instance"] ?? item.name)，没有代发"
         case "private-key": return "已保存私钥，不提供探测"
         case "github": return "已保存 github"
         case "tcloud": return "已保存 tcloud"
@@ -24,6 +25,7 @@ public enum Probe {
         defer { try? FileManager.default.removeItem(at: f) }
         do {
             try doc.write(to: f, atomically: true, encoding: .utf8)
+            try FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: f.path)
             var args = ["--kubeconfig", f.path, "config", "view", "--minify", "-o", "jsonpath={.contexts[0].context.cluster}"]
             if let ctx = item.fields["context"], !ctx.isEmpty { args.insert(contentsOf: ["--context", ctx], at: 2) }
             let kubectl = FileManager.default.fileExists(atPath: "/opt/homebrew/bin/kubectl") ? "/opt/homebrew/bin/kubectl" : "/usr/local/bin/kubectl"

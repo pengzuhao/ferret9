@@ -69,9 +69,13 @@ public enum Runner {
                   let id = item.fields["access_key_id"], let secret = item.fields["access_key_secret"] else { return nil }
             let region = item.fields["region"].flatMap { $0.isEmpty ? nil : $0 } ?? "cn-hangzhou"
             let profile = item.fields["profile"].flatMap { $0.isEmpty ? nil : $0 } ?? "default"
-            let body = """
-            {"current":"\(profile)","profiles":[{"name":"\(profile)","mode":"AK","access_key_id":"\(id)","access_key_secret":"\(secret)","region_id":"\(region)","output_format":"json","language":"zh"}]}
-            """
+            guard let body = jsonText([
+                "current": profile,
+                "profiles": [[
+                    "name": profile, "mode": "AK", "access_key_id": id, "access_key_secret": secret,
+                    "region_id": region, "output_format": "json", "language": "zh",
+                ]],
+            ]) else { return nil }
             return Prepared(
                 binary: binary("aliyun"),
                 arguments: { path in ["--config-path", path] + Array(command.dropFirst()) },
@@ -83,20 +87,22 @@ public enum Runner {
             guard command[0] == "aws",
                   let id = item.fields["access_key_id"], let secret = item.fields["access_key_secret"] else { return nil }
             let profile = item.fields["profile"].flatMap { $0.isEmpty ? nil : $0 } ?? "default"
+            guard let body = iniCredential(profile: profile, id: id, secret: secret) else { return nil }
             return Prepared(
                 binary: binary("aws"),
                 arguments: { _ in Array(command.dropFirst()) },
                 env: { path in ["AWS_SHARED_CREDENTIALS_FILE": path, "AWS_PROFILE": profile] },
-                body: "[\(profile)]\naws_access_key_id=\(id)\naws_secret_access_key=\(secret)\n",
+                body: body,
                 extraSecrets: [id, secret],
                 mint: nil)
         case "cloudflare":
-            guard command[0] == "curl", let token = item.fields["api_token"], !token.isEmpty else { return nil }
+            guard command[0] == "curl", let token = item.fields["api_token"], !token.isEmpty,
+                  let header = bearerHeader(token) else { return nil }
             return Prepared(
                 binary: binary("curl"),
                 arguments: { path in ["--config", path] + Array(command.dropFirst()) },
                 env: { _ in [:] },
-                body: "header = \"Authorization: Bearer \(token)\"\n",
+                body: header,
                 extraSecrets: [token],
                 mint: nil)
         case "feishu":
@@ -111,10 +117,12 @@ public enum Runner {
                 extraSecrets: [secret],
                 mint: {
                     let ticket = try feishuTicket(app: app, secret: secret)
-                    return (body: "header = \"Authorization: Bearer \(ticket)\"\n", secrets: [ticket])
+                    guard let header = bearerHeader(ticket) else { throw CofferError.unavailable("飞书票无法编码") }
+                    return (body: header, secrets: [ticket])
                 })
         case "private-key":
-            guard let doc = item.fields["document"], !doc.isEmpty else { return nil }
+            guard var doc = item.fields["document"], !doc.isEmpty else { return nil }
+            if !doc.hasSuffix("\n") { doc += "\n" }
             switch command[0] {
             case "ssh":
                 return Prepared(
@@ -166,7 +174,10 @@ public enum Runner {
     static func feishuTicket(app: String, secret: String) throws -> String {
         let url = URL(fileURLWithPath: NSTemporaryDirectory()).appendingPathComponent("ferret9-\(UUID().uuidString)")
         defer { try? FileManager.default.removeItem(at: url) }
-        try "{\"app_id\":\"\(app)\",\"app_secret\":\"\(secret)\"}".write(to: url, atomically: true, encoding: .utf8)
+        guard let body = jsonText(["app_id": app, "app_secret": secret]) else {
+            throw CofferError.unavailable("飞书凭据无法编码")
+        }
+        try body.write(to: url, atomically: true, encoding: .utf8)
         try FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: url.path)
         let ran = try execute(binary("curl"), [
             "-sS", "--max-time", "20", "-X", "POST", "-H", "Content-Type: application/json",
@@ -180,6 +191,29 @@ public enum Runner {
             throw CofferError.unavailable("飞书换票失败")
         }
         return ticket
+    }
+
+    static func jsonText(_ value: Any) -> String? {
+        guard JSONSerialization.isValidJSONObject(value),
+              let data = try? JSONSerialization.data(withJSONObject: value),
+              let text = String(data: data, encoding: .utf8) else { return nil }
+        return text
+    }
+
+    static func curlQuoted(_ value: String) -> String? {
+        guard !value.contains("\n"), !value.contains("\r") else { return nil }
+        return value.replacingOccurrences(of: "\\", with: "\\\\").replacingOccurrences(of: "\"", with: "\\\"")
+    }
+
+    static func bearerHeader(_ token: String) -> String? {
+        guard let quoted = curlQuoted(token) else { return nil }
+        return "header = \"Authorization: Bearer \(quoted)\"\n"
+    }
+
+    static func iniCredential(profile: String, id: String, secret: String) -> String? {
+        guard [profile, id, secret].allSatisfy({ !$0.contains("\n") && !$0.contains("\r") }),
+              !profile.contains("["), !profile.contains("]") else { return nil }
+        return "[\(profile)]\naws_access_key_id=\(id)\naws_secret_access_key=\(secret)\n"
     }
 
     static func binary(_ name: String) -> String {

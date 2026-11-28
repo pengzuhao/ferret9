@@ -65,6 +65,16 @@ public enum Request: Codable, Equatable {
     case updateInline(name: String, label: String, contentBase64: String, authorization: String?)
     case delete(name: String, authorization: String?)
     case test(name: String)
+    case material(name: String)
+}
+
+public struct CredentialMaterial: Codable, Equatable {
+    public var name, kind: String
+    public var fields: [String: String]
+    public var secrets: [String]
+    public init(name: String, kind: String, fields: [String: String], secrets: [String]) {
+        self.name = name; self.kind = kind; self.fields = fields; self.secrets = secrets
+    }
 }
 
 public struct Response: Codable, Equatable {
@@ -73,8 +83,10 @@ public struct Response: Codable, Equatable {
     public var credentials: [CredentialSummary]
     public var candidates: [ImportCandidate]
     public var inspect: InspectReport?
-    public init(ok: Bool, message: String, credentials: [CredentialSummary] = [], candidates: [ImportCandidate] = [], inspect: InspectReport? = nil) {
+    public var material: CredentialMaterial?
+    public init(ok: Bool, message: String, credentials: [CredentialSummary] = [], candidates: [ImportCandidate] = [], inspect: InspectReport? = nil, material: CredentialMaterial? = nil) {
         self.ok = ok; self.message = message; self.credentials = credentials; self.candidates = candidates; self.inspect = inspect
+        self.material = material
     }
 }
 

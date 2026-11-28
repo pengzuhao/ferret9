@@ -16,12 +16,16 @@ public enum AuditLog {
             .appendingPathComponent("audit", isDirectory: true)
     }
 
-    public static func redact(_ text: String) -> String {
+    public static func redact(_ text: String, secrets: [String] = []) -> String {
         var s = text
+        for secret in secrets where secret.count >= 6 {
+            s = s.replacingOccurrences(of: secret, with: "[已脱敏]")
+        }
         let home = FileManager.default.homeDirectoryForCurrentUser.path
         if home.count > 1 { s = s.replacingOccurrences(of: home, with: "~") }
         let patterns = [
             "LTAI[A-Za-z0-9]{8,}",
+            "AKID[A-Za-z0-9]{8,}",
             "AKIA[A-Z0-9]{16}",
             "ghp_[A-Za-z0-9]{16,}",
             "sk-[A-Za-z0-9]{16,}",
@@ -36,15 +40,16 @@ public enum AuditLog {
         return s
     }
 
-    public static func record(_ entry: Entry, root: URL = directory) {
+    public static func record(_ entry: Entry, root: URL = directory, secrets: [String] = []) {
         var entry = entry
-        entry.command = redact(entry.command)
-        entry.output = redact(entry.output)
+        entry.command = redact(entry.command, secrets: secrets)
+        entry.output = redact(entry.output, secrets: secrets)
         let day = dayStamp()
         let file = root.appendingPathComponent(day).appendingPathExtension("jsonl")
         guard let line = try? JSONEncoder().encode(entry) else { return }
         do {
             try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+            try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: root.path)
             if !FileManager.default.fileExists(atPath: file.path) {
                 FileManager.default.createFile(atPath: file.path, contents: nil)
                 try FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: file.path)

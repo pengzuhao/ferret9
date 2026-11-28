@@ -43,7 +43,7 @@ metadata:
 
 5. 需要确认这条还能用时跑 `ferret9 test <名称>`。只转述成败，不复读输出里的密串。
 
-6. 真正要执行时用 `ferret9 run`，不要自己拼 `KUBECONFIG`、`--profile` 或 `GH_TOKEN`。临时文件由 ferret9 建、用完即删，路径不会出现在命令里。
+6. 真正要执行时用 `ferret9 run`。它用库里这条记录，不回源文件重算名称。不要自己拼 `KUBECONFIG`、`--profile` 或 `GH_TOKEN`。临时文件由 ferret9 建、用完即删，路径不会出现在命令里。
 
    `terminal`：`ferret9 run <名称> -- kubectl get ns`
 
