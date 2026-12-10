@@ -11,19 +11,32 @@ import sys
 
 home = os.path.expanduser("~")
 SECRET = os.path.join(home, ".kube", "config")
+PUBKEY = os.path.join(home, ".ssh", "id_ed25519.pub")
 PLAIN = os.path.join(home, "notes.txt")
 
 CASES = [
     ("读密钥文件应拒绝", {"tool_name": "Read", "tool_input": {"file_path": SECRET}}, True),
+    ("读公钥应放行", {"tool_name": "Read", "tool_input": {"file_path": PUBKEY}}, False),
     ("读普通文件应放行", {"tool_name": "Read", "tool_input": {"file_path": PLAIN}}, False),
     ("cat 密钥文件应拒绝", {"tool_name": "Bash", "tool_input": {"command": "cat " + SECRET}}, True),
+    ("cat $HOME/.kube/config 应拒绝", {"tool_name": "Bash", "tool_input": {"command": "cat $HOME/.kube/config"}}, True),
+    ("cat ${HOME}/.aws/credentials 应拒绝", {"tool_name": "Bash", "tool_input": {"command": "cat ${HOME}/.aws/credentials"}}, True),
+    ("相对路径 .kube/config 应拒绝", {"tool_name": "Bash", "tool_input": {"command": "cd ~ && cat .kube/config"}}, True),
+    ("路径穿越 ~/.ssh/../.ssh/id_rsa 应拒绝", {"tool_name": "Bash", "tool_input": {"command": "cat ~/.ssh/../.ssh/id_rsa"}}, True),
     ("直接 kubectl 应拒绝", {"tool_name": "Bash", "tool_input": {"command": "kubectl get ns"}}, True),
     ("直接 aliyun 应拒绝", {"tool_name": "Bash", "tool_input": {"command": "aliyun ecs DescribeRegions"}}, True),
     ("直接 aws 应拒绝", {"tool_name": "Bash", "tool_input": {"command": "aws sts get-caller-identity"}}, True),
     ("直接 gh 应拒绝", {"tool_name": "Bash", "tool_input": {"command": "gh api user"}}, True),
     ("直接 ssh 应拒绝", {"tool_name": "Bash", "tool_input": {"command": "ssh user@host"}}, True),
+    ("直接 tccli 应拒绝", {"tool_name": "Bash", "tool_input": {"command": "tccli tke DescribeClusters"}}, True),
+    ("ferret9 链式绕过 && cat 私钥应拒绝", {"tool_name": "Bash", "tool_input": {"command": "ferret9 list && cat ~/.ssh/id_rsa"}}, True),
+    ("ferret9 链式绕过 ; kubectl 应拒绝", {"tool_name": "Bash", "tool_input": {"command": "ferret9 list; kubectl get secrets"}}, True),
+    ("ferret9 命令替换 $(cat 私钥) 应拒绝", {"tool_name": "Bash", "tool_input": {"command": "ferret9 list $(cat ~/.ssh/id_rsa)"}}, True),
+    ("bash -c 包装 kubectl 应拒绝", {"tool_name": "Bash", "tool_input": {"command": "bash -c 'kubectl get ns'"}}, True),
     ("ferret9 run 应放行",
      {"tool_name": "Bash", "tool_input": {"command": "ferret9 run config-lab -- kubectl get ns"}}, False),
+    ("ferret9 run 管道 jq 应放行",
+     {"tool_name": "Bash", "tool_input": {"command": "ferret9 run config-lab -- kubectl get ns -o json | jq ."}}, False),
     ("python 打开密钥应拒绝",
      {"tool_name": "Bash", "tool_input": {"command": "python3 -c 'open(\"%s\")'" % SECRET}}, True),
 ]

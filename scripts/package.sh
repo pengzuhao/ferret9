@@ -1,12 +1,15 @@
 #!/bin/bash
 set -euo pipefail
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
-VER="$(sed -n 's/.*static let version = "\([^"]*\)".*/\1/p' "$ROOT/Sources/CofferCore/Protocol.swift")"
+VER="$(sed -n 's/.*static let version = "\([^"]*\)".*/\1/p' "$ROOT/Sources/Ferret9Core/Protocol.swift")"
 test -n "$VER"
+
 STAGE="$(mktemp -d /tmp/ferret9-pkg.XXXXXX)"
+trap 'rm -rf "$STAGE"' EXIT
 BIN="$STAGE/bin"
+
+bash "$ROOT/scripts/test.sh"
 bash "$ROOT/scripts/build.sh" "$BIN"
-"$BIN/ferret9-tests"
 
 APP="$STAGE/Ferret9.app"
 mkdir -p "$APP/Contents/MacOS" "$STAGE/payload/usr/local/bin" "$STAGE/payload/Library/PrivilegedHelperTools" "$STAGE/payload/Library/LaunchDaemons" "$STAGE/scripts"
@@ -44,8 +47,10 @@ if [[ -f "$ROOT/packaging/menubar.png" ]]; then
   mkdir -p "$APP/Contents/Resources"
   cp "$ROOT/packaging/menubar.png" "$APP/Contents/Resources/menubar.png"
 fi
+
 cp "$BIN/ferret9-cli" "$STAGE/payload/usr/local/bin/ferret9"
 cp "$BIN/ferret9-service" "$STAGE/payload/Library/PrivilegedHelperTools/ferret9-service"
+chmod 755 "$STAGE/payload/usr/local/bin/ferret9" "$STAGE/payload/Library/PrivilegedHelperTools/ferret9-service"
 cp "$ROOT/packaging/com.ferret9.service.plist" "$STAGE/payload/Library/LaunchDaemons/com.ferret9.service.plist"
 cp "$ROOT/packaging/scripts/preinstall" "$ROOT/packaging/scripts/postinstall" "$STAGE/scripts/"
 chmod 755 "$STAGE/scripts/preinstall" "$STAGE/scripts/postinstall"
@@ -65,13 +70,23 @@ cat > "$APP/Contents/Info.plist" <<EOF
 </dict></plist>
 EOF
 
+# Optional codesigning when DEVELOPER_ID_APP / DEVELOPER_ID_INSTALLER are configured.
+if [[ -n "${DEVELOPER_ID_APP:-}" ]]; then
+  codesign --force --options runtime --timestamp --sign "$DEVELOPER_ID_APP" --identifier com.ferret9.cli "$STAGE/payload/usr/local/bin/ferret9"
+  codesign --force --options runtime --timestamp --sign "$DEVELOPER_ID_APP" --identifier com.ferret9.service "$STAGE/payload/Library/PrivilegedHelperTools/ferret9-service"
+  codesign --force --options runtime --timestamp --deep --sign "$DEVELOPER_ID_APP" "$APP"
+fi
+
 OUT="${1:-/tmp/Ferret9-$VER.pkg}"
-pkgbuild --root "$STAGE/payload" --scripts "$STAGE/scripts" --identifier com.ferret9.pkg --version "$VER" --install-location / "$STAGE/root.pkg" >/dev/null
-# App is not in the daemon payload; ship it beside the pkg so Spotlight does not index a repo copy.
+PKG_CMD=(pkgbuild --root "$STAGE/payload" --scripts "$STAGE/scripts" --identifier com.ferret9.pkg --version "$VER" --install-location /)
+if [[ -n "${DEVELOPER_ID_INSTALLER:-}" ]]; then
+  PKG_CMD+=(--sign "$DEVELOPER_ID_INSTALLER")
+fi
+"${PKG_CMD[@]}" "$STAGE/root.pkg" >/dev/null
+
 APP_DEST="$(dirname "$OUT")/Ferret9.app"
 rm -rf "$APP_DEST"
 cp -R "$APP" "$APP_DEST"
 mv "$STAGE/root.pkg" "$OUT"
-rm -rf "$STAGE"
 echo "$OUT"
-echo "$(dirname "$OUT")/Ferret9.app"
+echo "$APP_DEST"

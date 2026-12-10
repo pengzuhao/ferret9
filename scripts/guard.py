@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Block reading credential files into an agent transcript.
+"""Block reading credential files into an agent transcript or bypassing ferret9.
 
 One script, every agent. The caller passes the agent name as the first
 argument and the event JSON on stdin. Exit 0 always means "answered"; the
@@ -10,72 +10,229 @@ configured fail-closed will block rather than let the read through.
 import json
 import os
 import re
+import shlex
 import sys
 
 REASON = "凭据只能走 ferret9。先跑 ferret9 list 选凭据，再用 ferret9 run <名称> -- <命令>。不要把家目录里的凭据文件交给 CLI。"
 
 PROTECTED = (
     ".kube", ".aliyun", ".aws", ".ssh", ".cloudflare", ".tcloud",
-    ".ossutilconfig", ".netrc",
+    ".ossutilconfig", ".netrc", ".feishu", ".redis",
 )
 PROTECTED_DIRS = (".config/gh", ".config/gcloud", ".config/ferret9")
 SHELL_FILES = (".zshrc", ".bashrc", ".zprofile", ".bash_profile")
-READ_TOOLS = {"read", "read_file", "view"}
-SHELL_TOOLS = {"bash", "terminal", "shell", "runcommand"}
-# 这些命令自己读家目录凭据。有 ferret9 run 之后，直接调就是绕过审计。
-BROKERED = {"kubectl", "aliyun", "aws", "gh", "ssh"}
+READ_TOOLS = {
+    "read", "read_file", "view", "view_file", "view_file_outline",
+    "grep", "grep_search", "find_by_name", "edit_file", "write_file",
+}
+SHELL_TOOLS = {"bash", "terminal", "shell", "runcommand", "run_command"}
+# 这些命令会直接读家目录凭据或绕过审计，必须经 ferret9 run 调用。
+BROKERED = {
+    "kubectl", "aliyun", "aws", "gh", "ssh", "ssh-keygen",
+    "tccli", "ossutil", "redis-cli",
+}
+ENV_ASSIGN_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*=.*$")
+WRAPPER_CMDS = {"env", "command", "exec", "nohup", "time", "sudo", "timeout", "nice"}
 
 
 def home_path(value):
-    """Return the path relative to $HOME, or None when it is outside."""
+    """Return normalized path relative to $HOME, or None when outside."""
     if not isinstance(value, str) or not value:
         return None
-    expanded = os.path.expanduser(value)
-    home = os.path.expanduser("~")
-    if expanded == home:
+    home = os.path.realpath(os.path.expanduser("~"))
+    # Expand $HOME / ${HOME} explicitly before os.path.expanduser
+    s = value.replace("${HOME}", home).replace("$HOME", home)
+    expanded = os.path.expanduser(s)
+    if not os.path.isabs(expanded):
+        return None
+    norm = os.path.normpath(expanded)
+    if norm == home:
         return ""
     prefix = home + os.sep
-    if expanded.startswith(prefix):
-        return expanded[len(prefix):]
+    if norm.startswith(prefix):
+        return norm[len(prefix):]
     return None
 
 
-def protected(path):
-    rel = home_path(path)
-    if rel is None:
+def is_protected_relative(rel):
+    if not rel:
         return False
-    # 公钥不是密钥。私钥和 config 仍然拒绝。
+    rel = os.path.normpath(rel)
+    while rel.startswith("./"):
+        rel = rel[2:]
+    # 公钥不是密钥；私钥和 config 仍然拒绝。
     if rel.startswith(".ssh" + os.sep) and rel.endswith(".pub"):
         return False
-    name = rel.split(os.sep, 1)[0]
-    if name in PROTECTED or rel in SHELL_FILES:
+    first = rel.split(os.sep, 1)[0]
+    if first in PROTECTED or rel in SHELL_FILES:
         return True
     return any(rel == d or rel.startswith(d + os.sep) for d in PROTECTED_DIRS)
+
+
+def protected(path):
+    if not isinstance(path, str) or not path:
+        return False
+    rel = home_path(path)
+    if rel is not None:
+        return is_protected_relative(rel)
+    # Also catch relative references like `.kube/config` or `./.ssh/id_rsa`
+    stripped = path.strip("'\"`):;,()")
+    if stripped.startswith("./"):
+        stripped = stripped[2:]
+    return is_protected_relative(stripped)
+
+
+def split_shell_segments(command):
+    """Split a shell command on unquoted `;`, `&&`, `||`, `|`, `&`, or newlines."""
+    segments = []
+    buf = []
+    quote = None
+    escaped = False
+    i = 0
+    n = len(command)
+    while i < n:
+        ch = command[i]
+        if escaped:
+            buf.append(ch)
+            escaped = False
+            i += 1
+            continue
+        if ch == "\\" and quote != "'":
+            buf.append(ch)
+            escaped = True
+            i += 1
+            continue
+        if quote:
+            buf.append(ch)
+            if ch == quote:
+                quote = None
+            i += 1
+            continue
+        if ch in ("'", '"'):
+            quote = ch
+            buf.append(ch)
+            i += 1
+            continue
+        if ch in (";", "\n"):
+            seg = "".join(buf).strip()
+            if seg:
+                segments.append(seg)
+            buf = []
+            i += 1
+            continue
+        if ch in ("&", "|"):
+            seg = "".join(buf).strip()
+            if seg:
+                segments.append(seg)
+            buf = []
+            # Consume `&&` or `||`
+            if i + 1 < n and command[i + 1] == ch:
+                i += 2
+            else:
+                i += 1
+            continue
+        buf.append(ch)
+        i += 1
+    tail = "".join(buf).strip()
+    if tail:
+        segments.append(tail)
+    return segments
+
+
+def extract_substitutions(command):
+    """Extract command substitutions `$(...)` and backticks to inspect nested commands."""
+    nested = []
+    for m in re.finditer(r"\$\(([^)]+)\)", command):
+        nested.append(m.group(1))
+    for m in re.finditer(r"`([^`]+)`", command):
+        nested.append(m.group(1))
+    return nested
+
+
+def tokenize_segment(segment):
+    try:
+        return shlex.split(segment, posix=True)
+    except ValueError:
+        return re.findall(r"[^\s|&;()<>]+", segment)
+
+
+def segment_head(tokens):
+    """Return the effective command basename after skipping env assignments and wrappers."""
+    i = 0
+    while i < len(tokens):
+        tok = tokens[i]
+        if ENV_ASSIGN_RE.match(tok):
+            i += 1
+            continue
+        base = os.path.basename(tok)
+        if base in WRAPPER_CMDS:
+            i += 1
+            # Skip flags belonging to wrappers like `env -u FOO` or `timeout 10`
+            while i < len(tokens) and (tokens[i].startswith("-") or ENV_ASSIGN_RE.match(tokens[i])):
+                i += 1
+            if base == "timeout" and i < len(tokens) and re.match(r"^\d+[smhd]?$", tokens[i]):
+                i += 1
+            continue
+        return base, tokens[i + 1:]
+    return "", []
+
+
+def protected_mentioned(segment):
+    home = os.path.expanduser("~")
+    patterns = [
+        re.escape(home) + r"\S*",
+        r"~\S*",
+        r"\$\{?HOME\}?\S*",
+    ]
+    for pat in patterns:
+        for match in re.finditer(pat, segment):
+            if protected(match.group(0).strip("'\"`):;,()")):
+                return True
+    # Catch relative references in shell tokens (e.g. `cd ~ && cat .kube/config`)
+    for tok in tokenize_segment(segment):
+        cleaned = tok.strip("'\"`):;,()")
+        if cleaned.startswith((".", "./")) and protected(cleaned):
+            return True
+    return False
+
+
+def segment_blocked(segment):
+    # Inspect any nested command substitutions `$(...)` or backticks first!
+    for sub in extract_substitutions(segment):
+        if command_blocked(sub):
+            return True
+
+    tokens = tokenize_segment(segment)
+    head, rest = segment_head(tokens)
+    if head in ("ferret9", "coffer"):
+        # Allow ferret9 / coffer itself (nested substitutions already inspected above).
+        return False
+
+    if protected_mentioned(segment):
+        return True
+
+    if head in BROKERED:
+        return True
+
+    # Also catch `sh -c "kubectl ..."` / `bash -c "cat ~/.ssh/id_rsa"`
+    if head in ("sh", "bash", "zsh") and "-c" in rest:
+        idx = rest.index("-c")
+        if idx + 1 < len(rest) and command_blocked(rest[idx + 1]):
+            return True
+
+    # Catch direct brokered binaries referenced in sub-arguments (e.g. xargs kubectl)
+    for tok in tokens:
+        if os.path.basename(tok.strip("'\"")) in BROKERED:
+            return True
+
+    return False
 
 
 def command_blocked(command):
     if not isinstance(command, str) or not command.strip():
         return False
-    head = os.path.basename(command.strip().split()[0])
-    if head in ("ferret9", "coffer"):
-        return False
-    # 命令里点了家目录凭据就拒，不管开头是 aliyun、cat 还是 export。
-    if protected_mentioned(command):
-        return True
-    # kubectl、aliyun 必须从 ferret9 run 出去，否则审计里没有这一条。
-    for word in re.findall(r"[^\s|&;()<>]+", command):
-        if os.path.basename(word) in BROKERED:
-            return True
-    return False
-
-
-def protected_mentioned(command):
-    home = os.path.expanduser("~")
-    for match in re.finditer(re.escape(home) + r"\S*", command):
-        if protected(match.group(0).strip("'\"`):;,()")):
-            return True
-    for match in re.finditer(r"~\S*", command):
-        if protected(match.group(0).strip("'\"`):;,()")):
+    for seg in split_shell_segments(command):
+        if segment_blocked(seg):
             return True
     return False
 
@@ -85,9 +242,22 @@ def decide(payload):
     inner = payload.get("tool_input") or payload.get("toolArgs") or {}
     if not isinstance(inner, dict):
         inner = {}
-    path = (payload.get("file_path") or payload.get("filePath")
-            or inner.get("file_path") or inner.get("path"))
-    command = payload.get("command") or inner.get("command")
+    path = (
+        payload.get("file_path")
+        or payload.get("filePath")
+        or payload.get("AbsolutePath")
+        or inner.get("file_path")
+        or inner.get("path")
+        or inner.get("Path")
+        or inner.get("AbsolutePath")
+        or inner.get("SearchPath")
+    )
+    command = (
+        payload.get("command")
+        or payload.get("CommandLine")
+        or inner.get("command")
+        or inner.get("CommandLine")
+    )
     if tool in READ_TOOLS or (path and not command):
         return protected(path)
     if tool in SHELL_TOOLS or command:

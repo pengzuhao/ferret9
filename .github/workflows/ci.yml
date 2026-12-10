@@ -1,0 +1,26 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  test:
+    runs-on: macos-14
+    steps:
+      - uses: actions/checkout@v5
+
+      - name: Run SwiftPM tests
+        run: swift test
+
+      - name: Build release binaries
+        run: bash scripts/build.sh build/bin
+
+      - name: Verify guard scripts across agent adapters
+        run: |
+          set -euo pipefail
+          for agent in cursor claude codex hermes trae copilot qoder lingma codebuddy kimi; do
+            echo "Checking guard adapter: $agent"
+            python3 scripts/check-guard.py "$agent" scripts/guard.py
+          done

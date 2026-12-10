@@ -1,20 +1,42 @@
 #!/bin/bash
 set -euo pipefail
+
 if ! id -u _ferret9 >/dev/null 2>&1; then
-    last=$(dscl . -list /Users UniqueID | awk '{print $2}' | sort -n | tail -1)
-    uid=$(( ${last:-500} + 1 ))
+    # Pick a free system daemon UID/GID in 200..499 checking both Users and Groups.
+    used_uids="$(dscl . -list /Users UniqueID | awk '{print $2}')"
+    used_gids="$(dscl . -list /Groups PrimaryGroupID | awk '{print $2}')"
+    uid=""
+    for candidate in $(seq 399 -1 201); do
+        if ! printf '%s\n%s\n' "$used_uids" "$used_gids" | grep -qx "$candidate"; then
+            uid="$candidate"
+            break
+        fi
+    done
+    if [[ -z "$uid" ]]; then
+        echo "无法为 _ferret9 分配空闲系统 UID (201-399)" >&2
+        exit 1
+    fi
+
     dscl . -create /Groups/_ferret9
     dscl . -create /Groups/_ferret9 PrimaryGroupID "$uid"
+    dscl . -create /Groups/_ferret9 RealName "Ferret9 Service Group"
+
     dscl . -create /Users/_ferret9
-    dscl . -create /Users/_ferret9 UserShell /usr/bin/false
     dscl . -create /Users/_ferret9 UniqueID "$uid"
     dscl . -create /Users/_ferret9 PrimaryGroupID "$uid"
-    dscl . -create /Users/_ferret9 RealName "Ferret9"
+    dscl . -create /Users/_ferret9 UserShell /usr/bin/false
+    dscl . -create /Users/_ferret9 NFSHomeDirectory /var/empty
+    dscl . -create /Users/_ferret9 RealName "Ferret9 Service"
+    dscl . -create /Users/_ferret9 IsHidden 1
 fi
+
 if [[ -d /var/db/coffer && ! -e /var/db/ferret9 ]]; then
     mkdir -p /var/db/ferret9
     cp -Rp /var/db/coffer/. /var/db/ferret9/
 fi
+
 install -d -o _ferret9 -g _ferret9 -m 700 /var/db/ferret9
+install -d -o _ferret9 -g _ferret9 -m 700 /var/db/ferret9/grants
+install -d -o _ferret9 -g _ferret9 -m 700 /var/db/ferret9/audit
 chown -R _ferret9:_ferret9 /var/db/ferret9
 exit 0

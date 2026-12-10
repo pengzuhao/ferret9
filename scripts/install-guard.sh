@@ -32,8 +32,22 @@ if [[ -f "$HERE/../skills/ferret9/SKILL.md" ]]; then
   cp -R "$HERE/../skills/ferret9/." "$SKILL/"
 else
   curl -fsSL "$REPO/skills/ferret9/SKILL.md" -o "$SKILL/SKILL.md"
-  curl -fsSL "$REPO/skills/ferret9/references/task-to-credential.md" -o "$SKILL/references/task-to-credential.md"
-  curl -fsSL "$REPO/skills/ferret9/references/detail-writing-guide.md" -o "$SKILL/references/detail-writing-guide.md"
+  for ref in \
+    invocation.md \
+    task-to-credential.md \
+    detail-writing-guide.md \
+    manual-aliyun.md \
+    manual-aws.md \
+    manual-cloudflare.md \
+    manual-feishu.md \
+    manual-github.md \
+    manual-kubeconfig.md \
+    manual-ossutil.md \
+    manual-private-key.md \
+    manual-redis.md \
+    manual-tcloud.md; do
+    curl -fsSL "$REPO/skills/ferret9/references/$ref" -o "$SKILL/references/$ref"
+  done
 fi
 
 SRC="$WORKDIR/guard.py"

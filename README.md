@@ -1,72 +1,49 @@
 # Ferret9
 
-macOS 本机凭据库。菜单栏 App、命令行和 launchd 拉起的服务共用一个 Unix socket。清单里没有密钥。要执行命令时用 `ferret9 run`，临时文件由它自己建、自己删，密钥不进命令参数。
+macOS 本机凭据库与 CLI 代发工具。菜单栏 App、命令行和 launchd 拉起的服务共用一个 Unix socket；清单只含摘要与指纹，密钥材料不暴露在命令参数中。
 
 ```bash
 ferret9 list
 ferret9 run <名称> -- kubectl get ns
 ferret9 run <名称> -- aws sts get-caller-identity
+ferret9 doctor
 ```
 
-写操作加 `--reviewed`。不加也执行，审计里记为未审核。
+写操作建议显式加 `--reviewed`（设置 `FERRET9_REQUIRE_REVIEW=1` 时将强制拒绝未审核的写操作）；每次代发均记录结构化审计日志。
 
-## 组件
+## 组件与安全边界
 
-<img src="docs/diagrams/components.png" alt="App 和命令行连到服务；run 由命令行读家目录、写临时文件、调官方 CLI，再写审计" width="960">
-
-| 组件 | 位置 | 谁拿着它 |
-|------|------|----------|
+| 组件 | 位置 | 运行身份 / 权限 |
+|------|------|-----------------|
 | App | `/Applications/Ferret9.app` | 当前登录用户 |
-| 命令行 | `/usr/local/bin/ferret9` | 当前登录用户 |
-| 服务 | `/Library/PrivilegedHelperTools/ferret9-service` | `_ferret9`，由 `com.ferret9.service` 拉起 |
-| 记录 | `/var/db/ferret9/<名称>.json` | `_ferret9`，目录模式 0700 |
+| 命令行 | `/usr/local/bin/ferret9` | 当前登录用户（root 拥有、不可被普通用户篡改） |
+| 服务 | `/Library/PrivilegedHelperTools/ferret9-service` | `_ferret9`（系统隐藏账号），由 `com.ferret9.service` 拉起 |
+| 记录与服务审计 | `/var/db/ferret9/`（含 `grants/`、`audit/`） | `_ferret9`，目录模式 `0700`，文件 `0600` |
 | socket | `/var/run/ferret9.sock` | launchd 以 root 创建后交给服务 |
-| 审计 | `~/.ferret9/audit/<当天>.jsonl` | 当前登录用户，文件 0600 |
+| 客户端审计 | `~/.ferret9/audit/<当天>.jsonl` | 当前登录用户，目录 `0700`，文件 `0600` |
 
-`/usr/local/bin/coffer` 是指向 `ferret9` 的兼容链接。
+`/usr/local/bin/coffer` 为指向 `ferret9` 的兼容软链。
 
-服务读不了登录用户的家目录，所以代发不在服务里。`run` 先问服务这个名称在不在、`test` 过不过，再由命令行自己读源文件。
+- **调用方进程校验**：服务端对 `.material` 请求同时校验 `getpeereid`、`LOCAL_PEERPID`/`LOCAL_PEERTOKEN` 与代码签名 / 受信任二进制路径（`/usr/local/bin/ferret9` 等），拦截任意脚本或未授权进程直接读取密钥，并在 `/var/db/ferret9/audit/` 落盘服务端审计。
+- **单次管理员授权票据**：`add`、`rename`、`replace`、`delete` 仅弹一次系统管理员授权，在 `0700` 的 `/var/db/ferret9/grants/` 原子写入绑定调用方 UID 与使用次数的短效票据，消费完毕立即销毁，过期自动清理。
+- **CLI 本地读取、服务端解析**：`inspect`、`add`、`replace` 由 CLI 在当前用户权限下读取本地文件后以内联方式送服务解析，避免 `_ferret9` 无权读取家目录文件或越权探测路径。
 
-## 一次 run 怎么走
+## 一次 `run` 的执行链
 
-<img src="docs/diagrams/request.png" alt="run 先问服务，再读源文件、写临时文件、调官方 CLI，最后脱敏审计并删掉临时文件" width="960">
+| 类型 | `--` 后面的命令 | 凭据传递与策略 |
+|------|----------------|----------------|
+| kubeconfig | `kubectl` | `0600` 临时文件 `--kubeconfig`；禁止 `kubectl config view --raw` |
+| aliyun | `aliyun` | `0600` 临时文件 `--config-path` |
+| aws | `aws` | `AWS_SHARED_CREDENTIALS_FILE` + `AWS_CONFIG_FILE=/dev/null` |
+| cloudflare | `curl` | `curl --config` 注入 Bearer 头；仅允许发往 `*.cloudflare.com`，禁止 `-v`/`--trace`/`-K` |
+| feishu | `curl` | 自动换票后经 `curl --config` 注入；仅允许发往飞书/Lark 官方域名 |
+| private-key | `ssh` 或 `ssh-keygen` | `-i` 或 `-f` 指向 `0600` 临时文件（`IdentitiesOnly=yes`） |
+| github | `gh` | 环境变量 `GH_TOKEN`（不写临时文件） |
+| tcloud | `tccli` | 环境变量 `TENCENTCLOUD_SECRET_ID` / `TENCENTCLOUD_SECRET_KEY`（不写临时文件） |
+| ossutil、redis | 暂不支持代发 | `run` 直接拒绝 |
 
-| 类型 | `--` 后面的命令 | 凭据怎么交出去 |
-|------|----------------|--------------|
-| kubeconfig | `kubectl` | `--kubeconfig <临时文件>` |
-| aliyun | `aliyun` | `--config-path <临时文件>` |
-| aws | `aws` | `AWS_SHARED_CREDENTIALS_FILE` |
-| cloudflare | `curl` | curl `--config` 里的请求头 |
-| feishu | `curl` | 先换票，票再进 curl `--config` |
-| private-key | `ssh` 或 `ssh-keygen` | `-i` 或 `-f` 指向临时文件 |
-| github | `gh` | `GH_TOKEN` |
-| ossutil、redis | 没有代发 | `run` 直接拒绝 |
-
-命令第一个词必须跟类型对得上。子进程会清掉 `KUBECONFIG`、云厂商 AccessKey 和 `GH_TOKEN`，再只放进这一次要用的那个。输出里如果含库中的密文，整段换成「输出已拦截」。
-
-每次 `run` 往当天的审计文件追加一行：时间、会话、凭据名、类型、命令、是否带 `--reviewed`、退出码、输出。会话取 `FERRET9_SESSION`，没有就取 `CURSOR_CONVERSATION_ID`。写入前把家目录改成 `~`，把 `LTAI`、`AKIA`、`ghp_`、`sk-` 和 PEM 换成 `[已脱敏]`，超过 2000 字截断。审计只留在本机。
-
-各类常用命令在 `skills/ferret9/references/manual-<类型>.md`。索引在 `skills/ferret9/references/invocation.md`。
-
-## 记录和识别
-
-`list`、`inspect`、`paste`、`test` 不弹授权。`add`、`rename`、`replace`、`delete` 先弹系统授权，再写一张 5 分钟的票到 `/var/db/ferret9/grants/`，服务只认这张票。
-
-socket 写在 `packaging/com.ferret9.service.plist` 的 `Sockets` 里，由 launchd 以 root 创建。`_ferret9` 不能自己在 `/var/run` 里 `bind`。
-
-`ferret9 list` 只出名称、类型、说明、指纹。指纹是密钥材料 SHA-256 的前 8 字节，不能反推密钥。第一行是条数，不是一条凭据。
-
-`delete` 只删 `/var/db/ferret9/<名称>.json`，不动 `~/.kube`、`~/.aliyun`、`~/.aws`、`~/.ssh` 里的源文件。
-
-每种文件要长成什么样、名称怎么生成、`run` 到哪个目录再找，写在 [凭据格式](docs/credential-formats.md)。先跑 `ferret9 inspect <文件>`，用它印出的名称去 `add`。没识别出来也会回报编码、分段数和试过的识别器。
-
-`test` 只探测。kubeconfig 读集群名，阿里云发一次 `DescribeRegions`。其余类型回答「已保存」。
-
-## 在 App 里导入
-
-<img src="docs/diagrams/import.png" alt="导入：选文件或粘贴，服务只识别，双击候选并授权后入库，再改说明并保存" width="360">
-
-顶栏只有「导入」。没双击就不入库。粘贴框里填的说明不会入库，入库后在右侧改说明再保存。说明写产品、环境、只读还是可写，不要写密钥。换密钥本体用 `ferret9 replace`。
+- **并发管道排空与流分离**：并发读取 stdout/stderr（避免大输出 64KB 管道死锁），保持 stdout/stderr 分离以兼容 `| jq` 等管道，支持 `--timeout <秒>` 超时终止与 `SIGINT`/`SIGTERM` 临时文件覆写清理。
+- **输出拦截与脱敏**：清理子进程中残留的各类云厂商环境变量；若输出命中当前凭据密钥（含 kubeconfig 内嵌 token/key、PEM 私钥片段、飞书临时票）或敏感正则，整段拦截。
 
 ## 命令行
 
@@ -77,50 +54,44 @@ ferret9 inspect - [标签]
 ferret9 paste [标签]
 ferret9 add <名称> <文件>
 ferret9 add-paste <名称> <标签>
+ferret9 add-batch
 ferret9 rename <名称> <说明>
-ferret9 replace <名称> <文件>
+ferret9 replace [--candidate <候选名>] <名称> <文件>
+ferret9 replace-paste [--candidate <候选名>] <名称> <标签>
 ferret9 delete <名称>
 ferret9 test <名称>
-ferret9 run <名称> -- <命令> [参数...]
-ferret9 run --reviewed <名称> -- <命令> [参数...]
+ferret9 run [--reviewed] [--timeout <秒>] <名称> -- <命令> [参数...]
+ferret9 doctor
+ferret9 --version
+ferret9 --help
 ```
 
-`add`、`rename`、`replace`、`delete` 弹授权。其余不弹。
+全局参数 `--socket <路径>` 须放在子命令之前；`--` 之后的参数原样透传给目标命令。
 
-## Skill 和守卫
-
-`skills/ferret9/` 教 agent 先跑 `ferret9 list`，按说明列选凭据，再走 `ferret9 run`。凭据名单不写进 skill。要执行时先读 `references/invocation.md`，再只读对应的 `references/manual-<类型>.md`。
-
-```bash
-npx skills add pengzuhao/ferret9 --skill ferret9
-```
-
-装完要新开一轮会话。
-
-守卫拒绝两类：把家目录凭据文件读进对话；直接跑 `kubectl`、`aliyun`、`aws`、`gh`、`ssh`。`ferret9` 和 `coffer` 开头的命令放行。
+## Skill 与守卫
 
 ```bash
 bash scripts/install-guard.sh
 ```
 
-它给本机已装的 agent 写拦截，并把 skill 拷到该 agent 的 `skills/ferret9`，另外一份在 `~/.agents/skills/ferret9`。细节见 [docs/block-direct-credential-reads.md](docs/block-direct-credential-reads.md)。
+守卫（`scripts/guard.py`）解析管道与链式命令（`&&`/`||`/`;`/`|`）、命令替换（`$(...)`/反引号）、`$HOME`/`${HOME}`/相对路径与常见 shell 包装器，阻止直接读取家目录凭据文件或绕过 `ferret9` 直接调用云/集群 CLI。
 
-## 构建
+## 构建、测试与卸载
+
+项目采用标准 SwiftPM（`Package.swift`，零第三方依赖，Swift 6 模块化分包：`Ferret9Core` / `Ferret9Service` / `Ferret9CLI` / `Ferret9App`）。
 
 ```bash
+# 运行全部 Swift Testing 用例与全套 Agent 守卫测试
+bash scripts/test.sh
+
+# 编译 release 二进制到 build/bin
 bash scripts/build.sh build/bin
-build/bin/ferret9-tests
-sudo cp build/bin/ferret9-cli /usr/local/bin/ferret9
-```
 
-命令行编译产物叫 `ferret9-cli`。macOS 默认磁盘不区分大小写，不能在同一目录里再产出名叫 `ferret9` 的 App。
-
-```bash
+# 打包 .pkg 与 Ferret9.app（可选配置 DEVELOPER_ID_APP / DEVELOPER_ID_INSTALLER 签名）
 bash scripts/package.sh
+
+# 卸载（默认保留 /var/db/ferret9；加 --purge-data 一并清空）
+sudo bash scripts/uninstall.sh
 ```
 
-产物是 `/tmp/Ferret9-0.0.1.pkg` 和 `/tmp/Ferret9.app`，不要把 `.app` 留在仓库里。正式发布用 Actions 里的 Release，在 `macos-14` 上跑同一套打包。版本号在 `Sources/CofferCore/Protocol.swift` 的 `CofferPaths.version`。
-
-## 仓库
-
-[github.com/pengzuhao/ferret9](https://github.com/pengzuhao/ferret9)
+版本号维护在 [Sources/Ferret9Core/Protocol.swift](Sources/Ferret9Core/Protocol.swift) 的 `Ferret9Paths.version`。

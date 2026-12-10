@@ -1,10 +1,15 @@
 import Foundation
 
 public enum OriginLookup {
-    public static func locate(name: String, kind: String, home: URL = FileManager.default.homeDirectoryForCurrentUser) -> String? {
+    public static func locate(
+        name: String,
+        kind: String,
+        home: URL = FileManager.default.homeDirectoryForCurrentUser
+    ) -> String? {
         guard let relatives = directories[kind] else { return nil }
         var best: (score: Int, path: String)?
         var tied = false
+
         for relative in relatives {
             let dir = home.appendingPathComponent(relative)
             guard let names = try? FileManager.default.contentsOfDirectory(atPath: dir.path) else { continue }
@@ -14,7 +19,7 @@ public enum OriginLookup {
                 guard FileManager.default.fileExists(atPath: path, isDirectory: &isDir), !isDir.boolValue else { continue }
                 let score = match(name, base(file))
                 guard score > 0 else { continue }
-                if let best, score == best.score {
+                if let current = best, score == current.score {
                     tied = true
                 } else if best == nil || score > best!.score {
                     best = (score, path)
