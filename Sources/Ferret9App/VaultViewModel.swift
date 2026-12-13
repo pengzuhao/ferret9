@@ -13,15 +13,25 @@ final class VaultViewModel {
         var defaultKind: String
     }
 
+    struct CandidateDraft {
+        var name: String
+        var kind: String
+        var detail: String
+    }
+
     var credentials: [CredentialSummary] = []
     var candidates: [ImportCandidate] = []
+    var candidateDrafts: [String: CandidateDraft] = [:]
     var activeImport: ImportSession?
     var kindFilter: String = ""
     var searchQuery: String = ""
     var statusMessage: String = ""
     var isBusy: Bool = false
 
+    /// Called when data changes and the full list + inspector should be refreshed.
     var onChange: ((String?) -> Void)?
+    /// Called when only busy state or status message changes (preserves unsaved edits in inspector).
+    var onBusyChange: (() -> Void)?
 
     var displayedRows: [ShownRow] {
         let query = searchQuery.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
@@ -39,7 +49,15 @@ final class VaultViewModel {
                 if !sess.defaultKind.isEmpty { adjusted.kind = sess.defaultKind }
                 if !sess.defaultDetail.isEmpty { adjusted.detail = sess.defaultDetail }
             }
-            return ShownRow.fromCandidate(adjusted, originPath: activeImport?.originPath)
+            if let draft = candidateDrafts[item.name] {
+                if !draft.name.isEmpty { adjusted.name = draft.name }
+                if !draft.kind.isEmpty { adjusted.kind = draft.kind }
+                adjusted.detail = draft.detail
+            }
+            var row = ShownRow.fromCandidate(adjusted, originPath: activeImport?.originPath)
+            // Keep original candidate identity inside `row.value` while displaying edited draft values.
+            row.value = .candidate(item)
+            return row
         }
         return pending + ShownRow.grouped(pool)
     }
@@ -55,6 +73,7 @@ final class VaultViewModel {
             if res.ok {
                 self.credentials = res.credentials
                 self.candidates = []
+                self.candidateDrafts = [:]
                 self.activeImport = nil
             }
             return keepSelection
@@ -69,6 +88,7 @@ final class VaultViewModel {
             defaultDetail: defaultDetail,
             defaultKind: defaultKind
         )
+        candidateDrafts = [:]
         runTask(keepSelection: nil) {
             let res = try await Client.callAsync(.inspectText(label: label, contentBase64: data.base64EncodedString()))
             self.statusMessage = res.message
@@ -83,9 +103,10 @@ final class VaultViewModel {
     func importCandidates(_ targets: [ImportCandidate], overrides: (name: String?, kind: String?, detail: String?)? = nil) {
         guard let session = activeImport, !targets.isEmpty else {
             statusMessage = "没有待入库的条目"
-            onChange?(nil)
+            onBusyChange?()
             return
         }
+        let draftsSnapshot = candidateDrafts
         runTask(keepSelection: nil) {
             let token = try await self.issueGrantAsync(uses: targets.count)
             var added = 0
@@ -93,11 +114,18 @@ final class VaultViewModel {
             var lastAddedName: String?
 
             for item in targets {
+                let draft = draftsSnapshot[item.name]
+                let chosenName = (overrides?.name?.isEmpty == false ? overrides?.name : nil)
+                    ?? (draft?.name.isEmpty == false ? draft?.name : nil)
+                let effectiveName = (chosenName == item.name) ? nil : chosenName
+
                 let effectiveKind = (overrides?.kind?.isEmpty == false ? overrides?.kind : nil)
+                    ?? (draft?.kind.isEmpty == false ? draft?.kind : nil)
                     ?? (session.defaultKind.isEmpty ? nil : session.defaultKind)
+
                 let effectiveDetail = (overrides?.detail?.isEmpty == false ? overrides?.detail : nil)
+                    ?? (draft?.detail.isEmpty == false ? draft?.detail : nil)
                     ?? (session.defaultDetail.isEmpty ? nil : session.defaultDetail)
-                let effectiveName = (overrides?.name?.isEmpty == false) ? overrides?.name : nil
 
                 let req = Request.addInline(
                     name: item.name,
@@ -116,8 +144,10 @@ final class VaultViewModel {
                     self.credentials = res.credentials
                     // Only remove the imported candidate — keep remaining candidates intact!
                     self.candidates.removeAll { $0.name == item.name }
+                    self.candidateDrafts.removeValue(forKey: item.name)
                 } else if res.message.hasPrefix("已存在") {
                     self.candidates.removeAll { $0.name == item.name }
+                    self.candidateDrafts.removeValue(forKey: item.name)
                     failed.append("\(item.name)（已存在）")
                 } else {
                     failed.append("\(item.name)（\(res.message)）")
@@ -126,6 +156,7 @@ final class VaultViewModel {
 
             if self.candidates.isEmpty {
                 self.activeImport = nil
+                self.candidateDrafts = [:]
             }
             if failed.isEmpty {
                 self.statusMessage = "已入库 \(added) 条"
@@ -194,7 +225,7 @@ final class VaultViewModel {
     func testCredential(name: String) {
         runTask(keepSelection: name) {
             self.statusMessage = "正在探测 \(name)…"
-            self.onChange?(name)
+            self.onBusyChange?()
             let res = try await Client.callAsync(.test(name: name))
             self.statusMessage = res.message
             return name
@@ -217,17 +248,23 @@ final class VaultViewModel {
     private func runTask(keepSelection: String?, work: @escaping @MainActor () async throws -> String?) {
         guard !isBusy else { return }
         isBusy = true
-        onChange?(keepSelection)
+        onBusyChange?()
         Task { @MainActor in
-            defer {
-                self.isBusy = false
-            }
+            var targetSelection = keepSelection
+            var shouldReloadUI = false
             do {
-                let target = try await work()
-                self.onChange?(target)
+                targetSelection = try await work()
+                shouldReloadUI = true
             } catch {
                 self.statusMessage = (error as? Ferret9Error)?.errorDescription ?? error.localizedDescription
-                self.onChange?(keepSelection)
+                shouldReloadUI = false
+            }
+            // Clear isBusy BEFORE notifying UI so buttons re-enable and spinner stops!
+            self.isBusy = false
+            if shouldReloadUI {
+                self.onChange?(targetSelection)
+            } else {
+                self.onBusyChange?()
             }
         }
     }

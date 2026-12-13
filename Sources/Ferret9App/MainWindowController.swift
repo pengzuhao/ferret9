@@ -36,6 +36,7 @@ final class MainWindowController: NSObject, NSTableViewDataSource, NSTableViewDe
     private var shown: [ShownRow] = []
     private var page = 0
     private var pageSize = 12
+    private var editingCandidateKey: String?
 
     override init() {
         window = NSWindow(
@@ -63,6 +64,9 @@ final class MainWindowController: NSObject, NSTableViewDataSource, NSTableViewDe
     private func bindViewModel() {
         viewModel.onChange = { [weak self] selectName in
             self?.syncUI(selectName: selectName)
+        }
+        viewModel.onBusyChange = { [weak self] in
+            self?.updateBusyState()
         }
     }
 
@@ -320,13 +324,37 @@ final class MainWindowController: NSObject, NSTableViewDataSource, NSTableViewDe
 
     // MARK: - Sync & Pagination
 
-    private func syncUI(selectName: String?) {
+    private func updateBusyState() {
         if viewModel.isBusy {
             busyIndicator.startAnimation(nil)
         } else {
             busyIndicator.stopAnimation(nil)
         }
         messageLabel.stringValue = viewModel.statusMessage
+        let hasRow = currentRow() != nil
+        let isCandidate: Bool
+        if let row = currentRow(), case .candidate = row.value { isCandidate = true } else { isCandidate = false }
+        saveButton.isEnabled = hasRow && !viewModel.isBusy
+        importAllButton.isEnabled = !viewModel.candidates.isEmpty && !viewModel.isBusy
+        replaceButton.isEnabled = hasRow && !isCandidate && !viewModel.isBusy
+        deleteButton.isEnabled = hasRow && !isCandidate && !viewModel.isBusy
+        testButton.isEnabled = hasRow && !isCandidate && !viewModel.isBusy
+    }
+
+    private func captureCurrentCandidateDraft() {
+        guard let key = editingCandidateKey,
+              viewModel.candidates.contains(where: { $0.name == key }) else { return }
+        let draft = VaultViewModel.CandidateDraft(
+            name: nameField.stringValue.trimmingCharacters(in: .whitespacesAndNewlines),
+            kind: kindField.stringValue.trimmingCharacters(in: .whitespacesAndNewlines),
+            detail: detailEditor.string.trimmingCharacters(in: .whitespacesAndNewlines)
+        )
+        viewModel.candidateDrafts[key] = draft
+    }
+
+    private func syncUI(selectName: String?) {
+        editingCandidateKey = nil
+        updateBusyState()
 
         let keep = selectName ?? currentRow()?.name
         shown = viewModel.displayedRows
@@ -367,7 +395,8 @@ final class MainWindowController: NSObject, NSTableViewDataSource, NSTableViewDe
         } else {
             statusLabel.stringValue = "已纳管 \(viewModel.credentials.count) 条"
         }
-        importAllButton.isHidden = viewModel.candidates.isEmpty
+        importAllButton.isHidden = viewModel.candidates.count <= 1
+        importAllButton.isEnabled = !viewModel.isBusy
 
         let kinds = viewModel.availableKinds
         if !viewModel.kindFilter.isEmpty && !kinds.contains(viewModel.kindFilter) {
@@ -413,6 +442,7 @@ final class MainWindowController: NSObject, NSTableViewDataSource, NSTableViewDe
 
     private func refreshInspector() {
         guard let row = currentRow() else {
+            editingCandidateKey = nil
             window.title = "Ferret9"
             nameField.stringValue = ""
             kindField.stringValue = ""
@@ -438,12 +468,20 @@ final class MainWindowController: NSObject, NSTableViewDataSource, NSTableViewDe
         staleLabel.stringValue = row.stale
 
         let isCandidate: Bool
-        if case .candidate = row.value { isCandidate = true } else { isCandidate = false }
+        if case .candidate(let cand) = row.value {
+            isCandidate = true
+            editingCandidateKey = cand.name
+        } else {
+            isCandidate = false
+            editingCandidateKey = nil
+        }
 
         saveButton.title = isCandidate ? "入库此条" : "保存更改"
         saveButton.isEnabled = !viewModel.isBusy
         replaceButton.isHidden = isCandidate
+        replaceButton.isEnabled = !viewModel.isBusy
         deleteButton.isHidden = isCandidate
+        deleteButton.isEnabled = !viewModel.isBusy
         testButton.isEnabled = !isCandidate && !viewModel.isBusy
         copyButton.isEnabled = !row.command.isEmpty
         revealButton.isEnabled = row.origin != nil
@@ -491,15 +529,21 @@ final class MainWindowController: NSObject, NSTableViewDataSource, NSTableViewDe
     }
 
     @objc private func importSelectedCandidate() {
+        window.makeFirstResponder(nil)
+        captureCurrentCandidateDraft()
         guard let row = currentRow(), case .candidate(let item) = row.value else { return }
         viewModel.importCandidates([item])
     }
 
     @objc private func importAllCandidates() {
+        window.makeFirstResponder(nil)
+        captureCurrentCandidateDraft()
         viewModel.importCandidates(viewModel.candidates)
     }
 
     @objc private func saveCurrent() {
+        window.makeFirstResponder(nil)
+        captureCurrentCandidateDraft()
         guard let row = currentRow() else { return }
         let newName = nameField.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
         let kind = kindField.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -630,6 +674,7 @@ final class MainWindowController: NSObject, NSTableViewDataSource, NSTableViewDe
     }
 
     func tableViewSelectionDidChange(_ notification: Notification) {
+        captureCurrentCandidateDraft()
         refreshInspector()
     }
 
