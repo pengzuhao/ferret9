@@ -28,7 +28,18 @@ Even with a credential broker installed, an AI coding agent might still try to r
    - `kubectl`, `helm`, `aliyun`, `aws`, `gh`, `ssh`, `ssh-keygen`, `tccli`, `ossutil`, `redis-cli`
 3. **Privileged `ferret9` management subcommands**:
    - Agents are allowed to run `ferret9 list`, `run`, `doctor`, `audit`, `approvals`, `deny`, `test`, `version`, `help` (without referencing protected paths or custom `--socket`).
-   - Agents are **blocked** from running `ferret9 approve`, `policy`, `delete`, `replace`, `add`, `rename`, `daemon`, `guard`, `migrate-v1`, `inspect`.
+   - Agents are **blocked** from running `ferret9 approve`, `policy`, `delete`, `replace`, `add`, `rename`, `daemon`, `guard`, `inspect`.
+
+## Quick Install
+
+Install native Swift Guard hooks (~3ms startup, zero Python at runtime) for all detected agents:
+
+```bash
+ferret9 guard status
+ferret9 guard install all
+```
+
+Or toggle per-agent hooks directly inside `Ferret9.app` Settings (`⌘,`).
 
 ## Verification
 

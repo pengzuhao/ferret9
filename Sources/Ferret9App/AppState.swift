@@ -54,7 +54,9 @@ final class AppState: ObservableObject {
     @Published var isBusy: Bool = false
     @Published var statusMessage: String = ""
     @Published var showImportSheet: Bool = false
+    @Published var showSettingsSheet: Bool = false
     @Published var requireBiometricForApprovals: Bool = true
+    @Published var agentGuards: [AgentGuardStatus] = []
 
     @Published var probeSheetCredential: CredentialSummary?
     @Published var activeProbePlan: ProbePlan?
@@ -428,6 +430,73 @@ final class AppState: ObservableObject {
                 self.pendingApprovals = res.approvals
             }
         }
+    }
+
+    func refreshAgentGuards() {
+        agentGuards = AgentGuardInstaller.inspectAll()
+    }
+
+    func installOrRestartUserDaemon() async throws {
+        let embeddedCLI = Bundle.main.resourceURL?.appendingPathComponent("bin/ferret9").path
+        let cliPath: String
+        if let embeddedCLI, FileManager.default.isExecutableFile(atPath: embeddedCLI) {
+            cliPath = embeddedCLI
+        } else {
+            cliPath = AgentGuardInstaller.defaultFerret9Binary()
+        }
+        guard FileManager.default.isExecutableFile(atPath: cliPath) else {
+            throw Ferret9Error.notFound("未找到 ferret9 CLI（期望位置：/usr/local/bin/ferret9）")
+        }
+        let outcome = try await withCheckedThrowingContinuation { (cont: CheckedContinuation<BrokerExecutor.ProcessResult, Error>) in
+            DispatchQueue.global(qos: .userInitiated).async {
+                do {
+                    let res = try BrokerExecutor.runProcess(
+                        binary: cliPath,
+                        arguments: ["daemon", "install"],
+                        cwd: nil,
+                        env: ProcessInfo.processInfo.environment,
+                        timeoutSeconds: 15
+                    )
+                    cont.resume(returning: res)
+                } catch {
+                    cont.resume(throwing: error)
+                }
+            }
+        }
+        if outcome.status != 0 {
+            throw Ferret9Error.unavailable(outcome.combinedOutput.trimmingCharacters(in: .whitespacesAndNewlines))
+        }
+        reloadAll()
+    }
+
+    func exportEncryptedBackup(to url: URL, passphrase: String) async throws -> String {
+        if requireBiometricForApprovals {
+            try await BiometricAuth.authenticate(reason: "验证身份以导出加密凭据备份")
+        }
+        let res = try await BrokerClient.callAsync(.exportBackup(passphrase: passphrase), timeoutSeconds: 60)
+        guard res.ok, let b64 = res.backupBase64, let data = Data(base64Encoded: b64) else {
+            throw Ferret9Error.unavailable(res.message)
+        }
+        try SecureFile.writePrivateAtomic(data, to: url)
+        statusMessage = res.message
+        return "\(res.message) → \(url.lastPathComponent)"
+    }
+
+    func importEncryptedBackup(from url: URL, passphrase: String, overwrite: Bool) async throws -> String {
+        let data = try Data(contentsOf: url)
+        let res = try await BrokerClient.callAsync(
+            .importBackup(backupBase64: data.base64EncodedString(), passphrase: passphrase, overwrite: overwrite),
+            timeoutSeconds: 60
+        )
+        guard res.ok else {
+            throw Ferret9Error.unavailable(res.message)
+        }
+        credentials = res.credentials
+        if selection == nil, let first = credentials.first {
+            selection = .credential(first.name)
+        }
+        statusMessage = res.message
+        return res.message
     }
 
     private func startPollingApprovals() {

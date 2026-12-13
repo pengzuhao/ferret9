@@ -10,6 +10,7 @@ struct MainContentView: View {
             topControlBar
             Divider()
             ApprovalBannerView()
+            onboardingBanner
 
             if state.selectedTab == .vault {
                 VaultTableView()
@@ -22,6 +23,10 @@ struct MainContentView: View {
         }
         .sheet(isPresented: $state.showImportSheet) {
             ImportSheetView()
+                .environmentObject(state)
+        }
+        .sheet(isPresented: $state.showSettingsSheet) {
+            SettingsView()
                 .environmentObject(state)
         }
         .sheet(item: $state.probeSheetCredential) { cred in
@@ -119,6 +124,16 @@ struct MainContentView: View {
             }
 
             Button {
+                state.showSettingsSheet = true
+            } label: {
+                Image(systemName: "gearshape")
+                    .font(.system(size: 12, weight: .medium))
+            }
+            .buttonStyle(.bordered)
+            .help("设置、AI Agent Guard 与加密备份 (⌘,)")
+            .keyboardShortcut(",", modifiers: .command)
+
+            Button {
                 state.showImportSheet = true
             } label: {
                 Label("导入凭据", systemImage: "plus")
@@ -146,6 +161,71 @@ struct MainContentView: View {
                 .shadow(color: active ? Color.black.opacity(0.06) : .clear, radius: 1, y: 1)
         }
         .buttonStyle(.plain)
+    }
+
+    @ViewBuilder
+    private var onboardingBanner: some View {
+        if state.daemonStatus == nil && !state.isBusy {
+            HStack(spacing: 12) {
+                Image(systemName: "bolt.shield.fill")
+                    .font(.system(size: 16))
+                    .foregroundStyle(.orange)
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("后台代发服务（ferret9d）尚未运行")
+                        .font(.system(size: 12.5, weight: .semibold))
+                    Text("启动用户态服务（免 sudo）后，即可使用加密凭据库、Touch ID 审批与 CLI 代发。")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
+                Spacer()
+                Button("一键启动服务") {
+                    Task { @MainActor in
+                        do {
+                            try await state.installOrRestartUserDaemon()
+                            state.statusMessage = "用户态服务已启动"
+                        } catch {
+                            state.statusMessage = (error as? Ferret9Error)?.errorDescription ?? error.localizedDescription
+                        }
+                    }
+                }
+                .buttonStyle(.borderedProminent)
+                .tint(.orange)
+                .controlSize(.small)
+            }
+            .padding(.horizontal, 16)
+            .padding(.vertical, 10)
+            .background(Color.orange.opacity(0.08))
+            Divider()
+        } else if state.daemonStatus != nil && state.credentials.isEmpty && !state.isBusy {
+            HStack(spacing: 12) {
+                Image(systemName: "sparkles")
+                    .font(.system(size: 15))
+                    .foregroundStyle(.blue)
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("欢迎使用 Ferret9 — 零泄露凭据代发器")
+                        .font(.system(size: 12.5, weight: .semibold))
+                    Text("导入你的第一个 kubeconfig / 云账号凭据，并一键启用 AI Agent 防护 Hook。")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
+                Spacer()
+                Button("配置 Agent 防护") {
+                    state.showSettingsSheet = true
+                }
+                .buttonStyle(.bordered)
+                .controlSize(.small)
+                Button("导入第一个凭据") {
+                    state.showImportSheet = true
+                }
+                .buttonStyle(.borderedProminent)
+                .tint(.orange)
+                .controlSize(.small)
+            }
+            .padding(.horizontal, 16)
+            .padding(.vertical, 10)
+            .background(Color.blue.opacity(0.06))
+            Divider()
+        }
     }
 
     private var footerBar: some View {

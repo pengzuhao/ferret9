@@ -23,12 +23,13 @@ Ferret9 让开发者和 AI 编程助手（Cursor、Claude Code、Codex、Antigra
 
 ---
 
-## 核心特性（v2）
+## 核心特性
 
 - **AES-256-GCM 加密本地凭据库**：默认零 `sudo` 用户态运行（`~/.ferret9/vault.f9v`），同时支持 `root` 隔离的 `--system` 系统级模式。
-- **原生 SwiftUI macOS 应用**：支持按**类型 / 名称**排序的全宽表格、可折叠右侧详情抽屉、拖拽与多行粘贴导入、可检索的**审计时间线**、**透明连通测试弹窗**与**菜单栏审批 HUD**。
+- **原生 SwiftUI macOS 应用**：支持按**类型 / 名称**排序的全宽表格、可折叠右侧详情抽屉、拖拽与多行粘贴导入、可检索的**审计时间线**、**透明连通测试弹窗**、**设置面板（`⌘,`）**与**菜单栏审批 HUD**。
 - **内置 10 类 Provider + YAML 零代码扩展**：开箱支持 `kubeconfig`、`aliyun`、`aws`、`tcloud`、`cloudflare`、`feishu`、`github`、`private-key`、`ossutil`、`redis`，并支持在 `~/.config/ferret9/providers/*.yaml` 声明自定义 HTTP Provider。
 - **原生 MCP Server & 极速 Swift Guard**：内置 `ferret9 mcp`（JSON-RPC 2.0 stdio）和 `ferret9 guard check <agent>`（~3ms 启动，无需 Python）。
+- **加密备份与恢复（`.f9b`）**：在 `Ferret9.app` 设置页（`⌘,`）支持 **PBKDF2-HMAC-SHA256（600,000 次迭代）+ AES-256-GCM** 口令加密导出与跨机恢复。
 
 ---
 
@@ -78,13 +79,19 @@ ferret9 audit --writes
 
 ---
 
-## 从 Ferret9 v0.x / v1 无缝迁移
+## 启用原生 AI Agent 防护（Agent Guard）
 
-原有 `/var/db/ferret9/*.json` 可无损迁移至 `~/.ferret9/vault.f9v`，自动核验全部 SHA-256 指纹，且**不修改或删除**原有 v1 备份目录：
+为 Cursor、Claude Code、Codex、TRAE、Copilot 等工具一键配置零 Python 的原生 PreToolUse Hook（~3ms 启动）：
 
 ```bash
-bash scripts/migrate-v1-to-v2.sh
+# 查看本机检测到的 AI 工具与防护状态
+ferret9 guard status
+
+# 为全部已检测工具一键启用原生 Guard（也可指定单个，如 cursor / claude）
+ferret9 guard install all
 ```
+
+也可以直接在 `Ferret9.app` 设置面板（`⌘,`）中一键启停各工具防护，以及导出/恢复 `.f9b` 加密备份。
 
 ---
 

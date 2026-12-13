@@ -60,6 +60,18 @@ case "$want" in
   *) echo "不认识的 agent：$want" >&2; exit 2 ;;
 esac
 
+# Prefer the native Swift guard installer when ferret9 v2 is available (~3ms startup, zero Python at runtime).
+if [[ "${FERRET9_GUARD_USE_PYTHON:-0}" != "1" ]] && command -v ferret9 >/dev/null 2>&1; then
+  if ferret9 guard status >/dev/null 2>&1; then
+    echo "==> 检测到 Ferret9 v2 原生 CLI，安装零 Python 原生 Guard Hook..."
+    ferret9 guard install "$want"
+    mkdir -p "$HOME/.agents/skills/ferret9"
+    cp -R "$SKILL/." "$HOME/.agents/skills/ferret9/"
+    echo "已完成原生 Swift Guard 与 skill 安装。"
+    exit 0
+  fi
+fi
+
 installed=0
 skipped=0
 failed=0

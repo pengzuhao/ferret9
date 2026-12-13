@@ -8,7 +8,9 @@ STAGE="$(mktemp -d /tmp/ferret9-pkg.XXXXXX)"
 trap 'rm -rf "$STAGE"' EXIT
 BIN="$STAGE/bin"
 
-bash "$ROOT/scripts/test.sh"
+if [[ "${FERRET9_SKIP_TESTS:-0}" != "1" ]]; then
+  bash "$ROOT/scripts/test.sh"
+fi
 bash "$ROOT/scripts/build.sh" "$BIN"
 
 # Refresh local build/bin as well for convenient local scripts.
@@ -41,6 +43,7 @@ cat > "$APP/Contents/Info.plist" <<EOF
 <key>CFBundleName</key><string>Ferret9</string>
 <key>CFBundlePackageType</key><string>APPL</string>
 <key>CFBundleShortVersionString</key><string>$VER</string>
+<key>LSMinimumSystemVersion</key><string>14.0</string>
 <key>LSUIElement</key><false/>
 <key>LSBackgroundOnly</key><false/>
 <key>NSPrincipalClass</key><string>NSApplication</string>${ICON_PLIST}
@@ -54,19 +57,44 @@ chmod 755 "$STAGE/payload/usr/local/bin/ferret9" "$STAGE/payload/usr/local/bin/f
 if [[ -n "${DEVELOPER_ID_APP:-}" ]]; then
   codesign --force --options runtime --timestamp --sign "$DEVELOPER_ID_APP" --identifier com.ferret9.cli "$STAGE/payload/usr/local/bin/ferret9"
   codesign --force --options runtime --timestamp --sign "$DEVELOPER_ID_APP" --identifier com.ferret9.daemon "$STAGE/payload/usr/local/bin/ferret9d"
-  codesign --force --options runtime --timestamp --deep --sign "$DEVELOPER_ID_APP" "$APP"
+  codesign --force --options runtime --timestamp --sign "$DEVELOPER_ID_APP" --identifier com.ferret9.cli "$APP/Contents/Resources/bin/ferret9"
+  codesign --force --options runtime --timestamp --sign "$DEVELOPER_ID_APP" --identifier com.ferret9.daemon "$APP/Contents/Resources/bin/ferret9d"
+  codesign --force --options runtime --timestamp --sign "$DEVELOPER_ID_APP" --identifier com.ferret9.app "$APP"
 fi
 
 OUT="${1:-/tmp/Ferret9-$VER.pkg}"
+OUT_DIR="$(dirname "$OUT")"
+mkdir -p "$OUT_DIR"
+
 PKG_CMD=(pkgbuild --root "$STAGE/payload" --identifier com.ferret9.pkg --version "$VER" --install-location /)
 if [[ -n "${DEVELOPER_ID_INSTALLER:-}" ]]; then
   PKG_CMD+=(--sign "$DEVELOPER_ID_INSTALLER")
 fi
 "${PKG_CMD[@]}" "$STAGE/root.pkg" >/dev/null
 
-APP_DEST="$(dirname "$OUT")/Ferret9.app"
-rm -rf "$APP_DEST"
+APP_DEST="$OUT_DIR/Ferret9.app"
+ZIP_DEST="$OUT_DIR/Ferret9-$VER-macos.zip"
+rm -rf "$APP_DEST" "$ZIP_DEST"
 cp -R "$APP" "$APP_DEST"
 mv "$STAGE/root.pkg" "$OUT"
+ditto -c -k --keepParent "$APP_DEST" "$ZIP_DEST"
+
+if [[ -n "${NOTARY_KEYCHAIN_PROFILE:-}" ]]; then
+  echo "==> Submitting artifacts to Apple notarytool"
+  xcrun notarytool submit "$ZIP_DEST" --keychain-profile "$NOTARY_KEYCHAIN_PROFILE" --wait
+  xcrun notarytool submit "$OUT" --keychain-profile "$NOTARY_KEYCHAIN_PROFILE" --wait
+  xcrun stapler staple "$APP_DEST"
+  xcrun stapler staple "$OUT"
+  rm -f "$ZIP_DEST"
+  ditto -c -k --keepParent "$APP_DEST" "$ZIP_DEST"
+fi
+
+(
+  cd "$OUT_DIR"
+  shasum -a 256 "$(basename "$OUT")" "$(basename "$ZIP_DEST")" > SHA256SUMS.txt
+)
+
 echo "$OUT"
 echo "$APP_DEST"
+echo "$ZIP_DEST"
+echo "$OUT_DIR/SHA256SUMS.txt"

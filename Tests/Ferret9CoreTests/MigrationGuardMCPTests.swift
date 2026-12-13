@@ -142,5 +142,48 @@ struct MigrationGuardMCPTests {
 
         let guardCmd = try CLIParser.parse(["guard", "check", "cursor"], defaultSocket: "/tmp/s")
         #expect(guardCmd.command == .guardCheck(agent: "cursor"))
+
+        let guardStatus = try CLIParser.parse(["guard", "status"], defaultSocket: "/tmp/s")
+        #expect(guardStatus.command == .guardStatus)
+
+        let guardInstall = try CLIParser.parse(["guard", "install", "claude"], defaultSocket: "/tmp/s")
+        #expect(guardInstall.command == .guardInstall(agent: "claude"))
+    }
+
+    @Test("AgentGuardInstaller installs, detects, preserves user hooks, and uninstalls cleanly")
+    func nativeGuardInstallerLifecycle() throws {
+        let fakeHome = FileManager.default.temporaryDirectory
+            .appendingPathComponent("ferret9-home-\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: fakeHome) }
+
+        let cursorDir = fakeHome.appendingPathComponent(".cursor", isDirectory: true)
+        let claudeDir = fakeHome.appendingPathComponent(".claude", isDirectory: true)
+        let codexDir = fakeHome.appendingPathComponent(".codex", isDirectory: true)
+        try FileManager.default.createDirectory(at: cursorDir, withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(at: claudeDir, withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(at: codexDir, withIntermediateDirectories: true)
+
+        // Pre-existing user hook in Cursor hooks.json must be preserved!
+        let existingCursor = #"{"version":1,"hooks":{"beforeShellExecution":[{"command":"/usr/local/bin/my-custom-hook"}]}}"#
+        try Data(existingCursor.utf8).write(to: cursorDir.appendingPathComponent("hooks.json"))
+
+        let installed = try AgentGuardInstaller.installDetected(home: fakeHome.path, ferret9Binary: "/usr/local/bin/ferret9")
+        #expect(installed.count == 3)
+        #expect(installed.allSatisfy { $0.state == .nativeSwift })
+
+        let cursorHooksText = try String(contentsOf: cursorDir.appendingPathComponent("hooks.json"), encoding: .utf8)
+        #expect(cursorHooksText.contains("/usr/local/bin/my-custom-hook"))
+        #expect(cursorHooksText.contains("/usr/local/bin/ferret9 guard check cursor"))
+
+        let codexToml = try String(contentsOf: codexDir.appendingPathComponent("config.toml"), encoding: .utf8)
+        #expect(codexToml.contains("\"~/.ferret9\" = \"deny\""))
+        #expect(codexToml.contains("/usr/local/bin/ferret9 guard check codex"))
+
+        // Uninstall removes Ferret9 hook while keeping custom user hook intact
+        let afterUninstall = try AgentGuardInstaller.uninstall(agent: "cursor", home: fakeHome.path)
+        #expect(afterUninstall.state == .notInstalled)
+        let cursorAfterText = try String(contentsOf: cursorDir.appendingPathComponent("hooks.json"), encoding: .utf8)
+        #expect(cursorAfterText.contains("/usr/local/bin/my-custom-hook"))
+        #expect(!cursorAfterText.contains("guard check cursor"))
     }
 }

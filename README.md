@@ -23,12 +23,13 @@ Ferret9 lets developers and AI coding agents (Cursor, Claude Code, Codex, Antigr
 
 ---
 
-## Key Features (v2)
+## Key Features
 
 - **Encrypted Local Vault (AES-256-GCM)**: Zero-`sudo` default user mode (`~/.ferret9/vault.f9v`), with optional root-isolated `--system` mode.
-- **Native SwiftUI macOS App**: Full-width sortable credential table (sorted by type or name), collapsible inspector drawer, drag-and-drop & multi-line paste import, searchable **Audit Timeline**, **Transparent Probe Confirmation Sheet**, and **Menu Bar Approval HUD**.
+- **Native SwiftUI macOS App**: Full-width sortable credential table (sorted by type or name), collapsible inspector drawer, drag-and-drop & multi-line paste import, searchable **Audit Timeline**, **Transparent Probe Confirmation Sheet**, **Settings (`⌘,`)**, and **Menu Bar Approval HUD**.
 - **Built-in Providers + Custom YAML Providers**: Supports `kubeconfig`, `aliyun`, `aws`, `tcloud`, `cloudflare`, `feishu`, `github`, `private-key`, `ossutil`, `redis` out of the box, plus declarative providers in `~/.config/ferret9/providers/*.yaml`.
 - **Native MCP Server & Fast Swift Guard**: Built-in `ferret9 mcp` (JSON-RPC 2.0 stdio) and `ferret9 guard check <agent>` (~3ms startup, zero Python required).
+- **Encrypted Backup & Restore (`.f9b`)**: Passphrase-protected **PBKDF2-HMAC-SHA256 (600,000 iterations) + AES-256-GCM** portable vault export/import in `Ferret9.app` Settings (`⌘,`).
 
 ---
 
@@ -78,13 +79,19 @@ ferret9 audit --writes
 
 ---
 
-## Seamless Migration from Ferret9 v0.x / v1
+## Enable Native AI Agent Guard
 
-All existing `/var/db/ferret9/*.json` credentials migrate losslessly into `~/.ferret9/vault.f9v` with SHA-256 fingerprint verification and **zero modification** to your original v1 files:
+Protect Cursor, Claude Code, Codex, TRAE, Copilot, and more with zero-Python PreToolUse hooks (~3ms startup):
 
 ```bash
-bash scripts/migrate-v1-to-v2.sh
+# Check detected AI agents and hook status
+ferret9 guard status
+
+# Install native Swift hooks for all detected agents (or a single agent like `cursor`)
+ferret9 guard install all
 ```
+
+You can also toggle Agent Guard hooks and export/restore encrypted `.f9b` backups directly inside `Ferret9.app` Settings (`⌘,`).
 
 ---
 

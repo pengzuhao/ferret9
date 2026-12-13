@@ -340,6 +340,41 @@ public final class BrokerRouter: @unchecked Sendable {
                 let msg = "迁移完成：发现 \(report.totalFound) 条，导入 \(report.imported) 条，跳过 \(report.skippedExisting) 条，指纹核验 \(report.verifiedFingerprints) 条"
                 return Response(ok: ok, message: msg, credentials: try vault.list(), migration: report)
 
+            case .exportBackup(let passphrase):
+                try requireTrustedGUI(peer: peer, credential: "*", action: "导出加密备份")
+                let data = try VaultBackup.export(vault: vault, passphrase: passphrase)
+                let count = (try? vault.count()) ?? 0
+                audit.append(AuditEntry(
+                    action: "backup-export",
+                    credential: "*",
+                    command: "exported \(count) credentials (PBKDF2+AES-256-GCM)",
+                    approvedByHuman: true,
+                    peerPID: peer?.pid,
+                    peerPath: peer?.executablePath
+                ))
+                return Response(
+                    ok: true,
+                    message: "已导出 \(count) 条加密凭据备份",
+                    backupBase64: data.base64EncodedString()
+                )
+
+            case .importBackup(let backupBase64, let passphrase, let overwrite):
+                try requireTrustedGUI(peer: peer, credential: "*", action: "导入加密备份")
+                guard let data = Data(base64Encoded: backupBase64) else {
+                    throw Ferret9Error.invalid("备份数据 Base64 无效")
+                }
+                let report = try VaultBackup.restore(data: data, passphrase: passphrase, into: vault, overwrite: overwrite)
+                audit.append(AuditEntry(
+                    action: "backup-import",
+                    credential: "*",
+                    command: "imported=\(report.imported) overwritten=\(report.overwritten) skipped=\(report.skippedExisting)",
+                    approvedByHuman: true,
+                    peerPID: peer?.pid,
+                    peerPath: peer?.executablePath
+                ))
+                let msg = "恢复完成：新增 \(report.imported) 条，覆盖 \(report.overwritten) 条，跳过 \(report.skippedExisting) 条"
+                return Response(ok: true, message: msg, credentials: try vault.list(), backupImport: report)
+
             case .exec:
                 return Response(ok: false, message: "请使用流式接口执行命令")
             }

@@ -225,6 +225,48 @@ do {
             exit(1)
         }
 
+    case .guardStatus:
+        let statuses = AgentGuardInstaller.inspectAll()
+        if parsed.jsonOutput {
+            let enc = JSONEncoder()
+            enc.outputFormatting = [.prettyPrinted, .sortedKeys]
+            if let data = try? enc.encode(statuses), let text = String(data: data, encoding: .utf8) {
+                print(text)
+            }
+        } else {
+            for s in statuses {
+                let det = s.detected ? "已检测到" : "未安装"
+                print("\(s.id)\t\(s.displayName)\t\(det)\t\(s.state.displayName)\t\(s.configPath)")
+            }
+        }
+        exit(0)
+
+    case .guardInstall(let agent):
+        if agent == "all" {
+            let results = try AgentGuardInstaller.installDetected()
+            if results.isEmpty {
+                print("未检测到已安装的 AI Agent 配置目录。可指定名称手动安装，例如：ferret9 guard install cursor")
+            } else {
+                for r in results {
+                    print("[OK] \(r.displayName)（\(r.id)）→ \(r.state.displayName)（\(r.configPath)）")
+                }
+            }
+        } else {
+            let r = try AgentGuardInstaller.install(agent: agent)
+            print("[OK] \(r.displayName)（\(r.id)）→ \(r.state.displayName)（\(r.configPath)）")
+        }
+        exit(0)
+
+    case .guardUninstall(let agent):
+        let targets = (agent == "all") ? AgentGuardInstaller.supportedAgentIDs : [agent]
+        for t in targets {
+            let r = try AgentGuardInstaller.uninstall(agent: t)
+            if r.detected || agent != "all" {
+                print("[OK] 已卸载 \(r.displayName)（\(r.id)）Hook")
+            }
+        }
+        exit(0)
+
     case .daemonInstall:
         try installUserLaunchAgent()
         exit(0)

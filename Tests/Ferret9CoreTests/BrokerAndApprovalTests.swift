@@ -131,13 +131,22 @@ struct BrokerAndApprovalTests {
         let denyCLI = router.handleUnary(.resolveApproval(id: "fake-id", approve: false, reason: "cancel"), peer: cliPeer)
         #expect(!denyCLI.message.contains("Ferret9.app")) // reaches gate lookup instead of auth rejection
 
-        // 5. Spoofed /tmp/Ferret9.app binary is rejected
+        // 5. Untrusted CLI peer cannot export or import encrypted backups
+        let exportCLI = router.handleUnary(.exportBackup(passphrase: "strong-pass-1234"), peer: cliPeer)
+        #expect(!exportCLI.ok)
+        #expect(exportCLI.message.contains("Ferret9.app"))
+
+        let importCLI = router.handleUnary(.importBackup(backupBase64: "e30=", passphrase: "strong-pass-1234", overwrite: false), peer: cliPeer)
+        #expect(!importCLI.ok)
+        #expect(importCLI.message.contains("Ferret9.app"))
+
+        // 6. Spoofed /tmp/Ferret9.app binary is rejected
         let spoofedPeer = PeerIdentity(uid: getuid(), gid: getgid(), pid: 3003, executablePath: "/tmp/Ferret9.app/Contents/MacOS/Ferret9")
         #expect(!spoofedPeer.isTrustedGUIApp(daemonTeamID: nil, verifyFileOnDisk: false))
         let deleteSpoof = router.handleUnary(.delete(name: "prod-cf"), peer: spoofedPeer)
         #expect(!deleteSpoof.ok)
 
-        // 6. Trusted Ferret9.app can downgrade policy and delete
+        // 7. Trusted Ferret9.app can downgrade policy and delete
         let downgradeApp = router.handleUnary(.update(
             name: "prod-cf", detail: nil, clearDetail: false, kind: nil, rename: nil, approval: .never, tags: nil
         ), peer: trustedAppPeer)

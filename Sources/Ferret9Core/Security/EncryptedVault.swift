@@ -60,6 +60,14 @@ public final class EncryptedVault: @unchecked Sendable {
         }
     }
 
+    /// Returns all stored records for encrypted backup export inside `ferret9d`.
+    public func allRecords() throws -> [StoredCredential] {
+        try queue.sync {
+            try ensureLoadedLocked()
+            return records.values.sorted { $0.name < $1.name }
+        }
+    }
+
     public func add(_ item: StoredCredential) throws {
         try queue.sync {
             try ensureLoadedLocked()

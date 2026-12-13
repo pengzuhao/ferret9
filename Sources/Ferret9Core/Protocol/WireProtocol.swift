@@ -42,6 +42,8 @@ public enum Request: Codable, Equatable, Sendable {
     case pendingApprovals
     case resolveApproval(id: String, approve: Bool, reason: String?)
     case migrateFromV1(sourceDir: String, overwrite: Bool, dryRun: Bool)
+    case exportBackup(passphrase: String)
+    case importBackup(backupBase64: String, passphrase: String, overwrite: Bool)
 }
 
 public struct ExecRequest: Codable, Equatable, Sendable {
@@ -89,6 +91,8 @@ public struct Response: Codable, Equatable, Sendable {
     public var migration: MigrationReport?
     public var probePlan: ProbePlan?
     public var probeResult: ProbeResult?
+    public var backupBase64: String?
+    public var backupImport: BackupImportReport?
 
     public init(
         ok: Bool,
@@ -102,7 +106,9 @@ public struct Response: Codable, Equatable, Sendable {
         approvals: [PendingApproval] = [],
         migration: MigrationReport? = nil,
         probePlan: ProbePlan? = nil,
-        probeResult: ProbeResult? = nil
+        probeResult: ProbeResult? = nil,
+        backupBase64: String? = nil,
+        backupImport: BackupImportReport? = nil
     ) {
         self.ok = ok
         self.message = message
@@ -116,6 +122,8 @@ public struct Response: Codable, Equatable, Sendable {
         self.migration = migration
         self.probePlan = probePlan
         self.probeResult = probeResult
+        self.backupBase64 = backupBase64
+        self.backupImport = backupImport
     }
 }
 

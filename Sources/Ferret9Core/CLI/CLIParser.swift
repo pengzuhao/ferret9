@@ -23,6 +23,9 @@ public enum CLICommand: Equatable, Sendable {
     case deny(id: String, reason: String?)
     case migrateFromV1(sourceDir: String, targetRoot: String, overwrite: Bool, dryRun: Bool)
     case guardCheck(agent: String)
+    case guardStatus
+    case guardInstall(agent: String)
+    case guardUninstall(agent: String)
     case mcp
     case daemonInstall
     case daemonUninstall
@@ -159,8 +162,19 @@ public enum CLIParser {
             return try parseMigrate(rest, socketPath: socketPath, jsonOutput: jsonOutput)
 
         case "guard":
+            if rest.first == "status" {
+                return ParsedCLI(socketPath: socketPath, jsonOutput: jsonOutput, command: .guardStatus)
+            }
+            if rest.first == "install" {
+                let target = rest.count >= 2 ? rest[1] : "all"
+                return ParsedCLI(socketPath: socketPath, jsonOutput: jsonOutput, command: .guardInstall(agent: target))
+            }
+            if rest.first == "uninstall" {
+                guard rest.count == 2 else { throw Ferret9Error.invalid("用法：ferret9 guard uninstall <agent|all>") }
+                return ParsedCLI(socketPath: socketPath, jsonOutput: jsonOutput, command: .guardUninstall(agent: rest[1]))
+            }
             guard rest.count == 2, rest[0] == "check" else {
-                throw Ferret9Error.invalid("用法：ferret9 guard check <agent>")
+                throw Ferret9Error.invalid("用法：ferret9 guard <check <agent>|status|install [agent|all]|uninstall <agent|all>>")
             }
             return ParsedCLI(socketPath: socketPath, jsonOutput: jsonOutput, command: .guardCheck(agent: rest[1]))
 

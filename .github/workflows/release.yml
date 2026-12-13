@@ -4,9 +4,14 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: 要发布的 tag，例如 v0.1.0
+        description: 要发布的 tag，例如 v2.0.0
         required: true
         type: string
+      universal:
+        description: 构建 Universal 2 二进制（arm64 + x86_64）
+        required: false
+        default: true
+        type: boolean
 
 jobs:
   release:
@@ -16,7 +21,7 @@ jobs:
     steps:
       - uses: actions/checkout@v5
 
-      - name: 版本号与 tag 一致
+      - name: 校验版本号与 tag 一致
         env:
           TAG: ${{ inputs.tag }}
         run: |
@@ -32,26 +37,28 @@ jobs:
             exit 1
           fi
 
-      - name: 运行测试
+      - name: 运行全量安全测试
         run: |
           set -euo pipefail
-          swift test
-          for agent in cursor claude codex hermes; do
-            python3 scripts/check-guard.py "$agent" scripts/guard.py
-          done
+          bash scripts/test.sh
 
-      - name: 构建与打包
+      - name: 构建 Universal 二进制并打包
         env:
           TAG: ${{ inputs.tag }}
+          FERRET9_UNIVERSAL: ${{ inputs.universal && '1' || '0' }}
+          FERRET9_SKIP_TESTS: "1"
+          DEVELOPER_ID_APP: ${{ secrets.DEVELOPER_ID_APP }}
+          DEVELOPER_ID_INSTALLER: ${{ secrets.DEVELOPER_ID_INSTALLER }}
         run: |
           set -euo pipefail
           ver="${TAG#v}"
           bash scripts/package.sh "$RUNNER_TEMP/Ferret9-$ver.pkg"
-          ditto -c -k --keepParent "$RUNNER_TEMP/Ferret9.app" "$RUNNER_TEMP/Ferret9.app.zip"
-          rm -rf "$RUNNER_TEMP/Ferret9.app"
-          ( cd "$RUNNER_TEMP" && shasum -a 256 "Ferret9-$ver.pkg" "Ferret9.app.zip" > SHA256SUMS )
+          ZIP_SHA="$(shasum -a 256 "$RUNNER_TEMP/Ferret9-$ver-macos.zip" | awk '{print $1}')"
+          sed -e "s/version \".*\"/version \"$ver\"/" \
+              -e "s/sha256 :no_check.*/sha256 \"$ZIP_SHA\"/" \
+              packaging/homebrew/ferret9.rb > "$RUNNER_TEMP/ferret9.rb"
 
-      - name: 发布
+      - name: 发布 GitHub Release
         env:
           GH_TOKEN: ${{ github.token }}
           TAG: ${{ inputs.tag }}
@@ -60,8 +67,9 @@ jobs:
           ver="${TAG#v}"
           gh release create "$TAG" \
             --repo "$GITHUB_REPOSITORY" \
-            --title "$TAG" \
-            --notes "macOS 安装包与菜单栏 App。安装 pkg 会注册 launchd 服务，之后 ferret9 list 不需要开着 App。" \
+            --title "Ferret9 $TAG" \
+            --notes "macOS Universal 2 App、CLI/Daemon 安装包与 SHA-256 校验文件。100% 本地运行、零遥测、零第三方依赖。" \
             "$RUNNER_TEMP/Ferret9-$ver.pkg" \
-            "$RUNNER_TEMP/Ferret9.app.zip" \
-            "$RUNNER_TEMP/SHA256SUMS"
+            "$RUNNER_TEMP/Ferret9-$ver-macos.zip" \
+            "$RUNNER_TEMP/SHA256SUMS.txt" \
+            "$RUNNER_TEMP/ferret9.rb"
