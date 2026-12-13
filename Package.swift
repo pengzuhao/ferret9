@@ -8,23 +8,26 @@ let package = Package(
     ],
     products: [
         .library(name: "Ferret9Core", targets: ["Ferret9Core"]),
-        .executable(name: "ferret9-service", targets: ["Ferret9Service"]),
-        .executable(name: "ferret9-cli", targets: ["Ferret9CLI"]),
+        .executable(name: "ferret9d", targets: ["Ferret9Daemon"]),
+        .executable(name: "ferret9", targets: ["Ferret9CLI"]),
         .executable(name: "Ferret9", targets: ["Ferret9App"]),
     ],
     targets: [
         .target(
             name: "Ferret9Core",
             linkerSettings: [
+                .linkedFramework("CryptoKit"),
                 .linkedFramework("Foundation"),
+                .linkedFramework("LocalAuthentication"),
                 .linkedFramework("Security"),
             ]
         ),
         .executableTarget(
-            name: "Ferret9Service",
+            name: "Ferret9Daemon",
             dependencies: ["Ferret9Core"],
             linkerSettings: [
                 .linkedFramework("Foundation"),
+                .linkedFramework("LocalAuthentication"),
                 .linkedFramework("Security"),
             ]
         ),
@@ -42,7 +45,10 @@ let package = Package(
             linkerSettings: [
                 .linkedFramework("AppKit"),
                 .linkedFramework("Foundation"),
+                .linkedFramework("LocalAuthentication"),
                 .linkedFramework("Security"),
+                .linkedFramework("SwiftUI"),
+                .linkedFramework("UniformTypeIdentifiers"),
             ]
         ),
         .testTarget(

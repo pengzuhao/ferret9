@@ -2,7 +2,6 @@ import Darwin
 import Ferret9Core
 import Foundation
 
-// Ensure temporary credential files are wiped even on Ctrl+C / SIGTERM.
 Darwin.signal(SIGPIPE, SIG_IGN)
 Darwin.signal(SIGINT) { _ in
     SecureFile.cleanupAllTempFiles()
@@ -32,7 +31,24 @@ func sessionID() -> String {
     return env["FERRET9_SESSION"] ?? env["CURSOR_CONVERSATION_ID"] ?? ""
 }
 
-func printResponse(_ res: Response) {
+func passthroughEnv() -> [String: String] {
+    let env = ProcessInfo.processInfo.environment
+    var out: [String: String] = [:]
+    for key in BrokerExecutor.allowedPassthroughEnvKeys {
+        if let v = env[key] { out[key] = v }
+    }
+    return out
+}
+
+func printResponse(_ res: Response, json: Bool) {
+    if json {
+        let enc = JSONEncoder()
+        enc.outputFormatting = [.prettyPrinted, .sortedKeys]
+        if let data = try? enc.encode(res), let text = String(data: data, encoding: .utf8) {
+            print(text)
+        }
+        return
+    }
     if !res.message.isEmpty { print(res.message) }
     if let r = res.inspect {
         print("编码\t\(r.encoding)")
@@ -46,26 +62,37 @@ func printResponse(_ res: Response) {
     for c in res.candidates {
         print("\(c.name)\t\(c.kind)\t\(c.detail)\t\(c.fingerprint)\t\(c.confidence.rawValue)")
     }
+    for a in res.audits {
+        let tag = a.writeOperation ? (a.approvedByHuman ? "WRITE/APPROVED" : "WRITE") : "READ"
+        print("\(a.time)\t\(a.action)\t\(tag)\t\(a.credential)\tstatus=\(a.status)\t\(a.command)")
+    }
+    for p in res.approvals {
+        print("\(p.id)\t\(p.credential)\t\(p.kind)\t\(p.command)\t(expires \(p.expiresAt))")
+    }
 }
 
 func runDoctor(socketPath: String) -> Int32 {
     var ok = true
     print("Ferret9 CLI 版本：\(Ferret9Paths.version)")
-    print("Socket 路径：\(socketPath)")
+    print("目标 Socket：\(socketPath)")
 
     if FileManager.default.fileExists(atPath: socketPath) {
         print("[OK] Socket 文件存在")
     } else {
-        print("[FAIL] Socket 文件不存在（请确认 com.ferret9.service 已启动）")
+        print("[FAIL] Socket 不存在（可运行 ferret9 daemon install 启动用户态服务）")
         ok = false
     }
 
     do {
-        let ping = try Client.call(.ping, socketPath: socketPath, timeoutSeconds: 5)
-        if ping.ok {
-            print("[OK] 服务在线（版本：\(ping.version ?? "unknown")）")
+        let res = try BrokerClient.call(.status, socketPath: socketPath, timeoutSeconds: 5)
+        if res.ok, let st = res.status {
+            print("[OK] 服务在线：v\(st.version)（模式：\(st.mode.rawValue)）")
+            print("[OK] 加密 Vault：\(st.vaultPath)（已纳管 \(st.credentialCount) 条，自定义 Provider \(st.customProviderCount) 个）")
+            if st.pendingApprovalCount > 0 {
+                print("[INFO] 当前有 \(st.pendingApprovalCount) 条待审批操作")
+            }
         } else {
-            print("[FAIL] 服务返回错误：\(ping.message)")
+            print("[FAIL] 服务返回错误：\(res.message)")
             ok = false
         }
     } catch {
@@ -73,17 +100,72 @@ func runDoctor(socketPath: String) -> Int32 {
         ok = false
     }
 
-    let selfPath = PeerGate.canonicalPath(CommandLine.arguments[0])
-    let trusted = Set(Ferret9Paths.trustedExecutables.map(PeerGate.canonicalPath))
-    if trusted.contains(selfPath) {
-        print("[OK] 当前二进制路径受信任：\(selfPath)")
-    } else {
-        print("[WARN] 当前二进制路径不在默认信任列表：\(selfPath)（.material 可能被拒绝）")
+    // Warn if shadow ferret9 binaries exist in PATH
+    if let pathEnv = ProcessInfo.processInfo.environment["PATH"] {
+        var found: [String] = []
+        for dir in pathEnv.split(separator: ":").map(String.init) where !dir.isEmpty {
+            let p = dir + "/ferret9"
+            if FileManager.default.isExecutableFile(atPath: p) && !found.contains(p) {
+                found.append(p)
+            }
+        }
+        if found.count > 1 {
+            print("[WARN] PATH 中存在多个 ferret9 可执行文件：\(found.joined(separator: ", "))")
+        }
     }
-
-    let auditDir = AuditLog.directory
-    print("客户端审计目录：\(auditDir.path)")
     return ok ? 0 : 1
+}
+
+func installUserLaunchAgent() throws {
+    let daemonPath = BrokerExecutor.resolveBinary("ferret9d")
+    guard FileManager.default.isExecutableFile(atPath: daemonPath) else {
+        throw Ferret9Error.notFound("未找到 ferret9d 可执行文件，请先安装或编译")
+    }
+    let agentsDir = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Library/LaunchAgents", isDirectory: true)
+    try FileManager.default.createDirectory(at: agentsDir, withIntermediateDirectories: true)
+    let plistURL = agentsDir.appendingPathComponent("\(Ferret9Paths.agentLabel).plist")
+    let logDir = Ferret9Paths.userRoot.appendingPathComponent("logs", isDirectory: true)
+    try SecureFile.ensurePrivateDirectory(logDir, mode: 0o700)
+
+    let plist = """
+    <?xml version="1.0" encoding="UTF-8"?>
+    <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+    <plist version="1.0">
+    <dict>
+        <key>Label</key>
+        <string>\(Ferret9Paths.agentLabel)</string>
+        <key>ProgramArguments</key>
+        <array>
+            <string>\(daemonPath)</string>
+        </array>
+        <key>RunAtLoad</key>
+        <true/>
+        <key>KeepAlive</key>
+        <true/>
+        <key>StandardOutPath</key>
+        <string>\(logDir.appendingPathComponent("ferret9d.out.log").path)</string>
+        <key>StandardErrorPath</key>
+        <string>\(logDir.appendingPathComponent("ferret9d.err.log").path)</string>
+    </dict>
+    </plist>
+    """
+    try Data(plist.utf8).write(to: plistURL, options: [.atomic])
+    let uid = getuid()
+    _ = try? BrokerExecutor.runProcess(binary: "/bin/launchctl", arguments: ["bootout", "gui/\(uid)/\(Ferret9Paths.agentLabel)"], cwd: nil, env: [:], timeoutSeconds: 10)
+    let boot = try BrokerExecutor.runProcess(binary: "/bin/launchctl", arguments: ["bootstrap", "gui/\(uid)", plistURL.path], cwd: nil, env: [:], timeoutSeconds: 10)
+    if boot.status != 0 {
+        throw Ferret9Error.unavailable("launchctl bootstrap 失败：\(boot.combinedOutput)")
+    }
+    print("已安装并启动用户态服务 \(Ferret9Paths.agentLabel)（零 sudo，Socket：\(Ferret9Paths.userSocket)）")
+}
+
+func uninstallUserLaunchAgent() throws {
+    let uid = getuid()
+    let plistURL = FileManager.default.homeDirectoryForCurrentUser
+        .appendingPathComponent("Library/LaunchAgents/\(Ferret9Paths.agentLabel).plist")
+    _ = try? BrokerExecutor.runProcess(binary: "/bin/launchctl", arguments: ["bootout", "gui/\(uid)/\(Ferret9Paths.agentLabel)"], cwd: nil, env: [:], timeoutSeconds: 10)
+    try? FileManager.default.removeItem(at: plistURL)
+    print("已停止并移除用户态服务 \(Ferret9Paths.agentLabel)")
 }
 
 do {
@@ -102,191 +184,225 @@ do {
     case .doctor:
         exit(runDoctor(socketPath: socket))
 
+    case .mcp:
+        MCPServer.runStdio(socketPath: socket)
+        exit(0)
+
+    case .guardCheck(let agent):
+        let input = FileHandle.standardInput.readDataToEndOfFile()
+        do {
+            let block = try AgentGuard.decide(payloadJSON: input)
+            let formatted = AgentGuard.formatResponse(agent: agent, block: block)
+            if !formatted.stdout.isEmpty { print(formatted.stdout, terminator: "") }
+            if !formatted.stderr.isEmpty { fputs(formatted.stderr, stderr) }
+            exit(formatted.exitCode)
+        } catch {
+            fputs("\(error.localizedDescription)\n", stderr)
+            exit(1)
+        }
+
+    case .daemonInstall:
+        try installUserLaunchAgent()
+        exit(0)
+
+    case .daemonUninstall:
+        try uninstallUserLaunchAgent()
+        exit(0)
+
+    case .migrateFromV1(let sourceDir, let targetRoot, let overwrite, let dryRun):
+        // Prefer routing migration through the running `ferret9d` so only `ferret9d` owns the Keychain master key
+        // and updates its live in-memory encrypted vault immediately.
+        let defaultRoot = Ferret9Paths.userRoot.path
+        if targetRoot == defaultRoot,
+           let res = try? BrokerClient.call(
+               .migrateFromV1(sourceDir: sourceDir, overwrite: overwrite, dryRun: dryRun),
+               socketPath: socket,
+               timeoutSeconds: 60
+           ),
+           let report = res.migration {
+            if parsed.jsonOutput {
+                let enc = JSONEncoder()
+                enc.outputFormatting = [.prettyPrinted, .sortedKeys]
+                if let data = try? enc.encode(report), let txt = String(data: data, encoding: .utf8) { print(txt) }
+            } else {
+                let mode = dryRun ? "[DRY-RUN] " : ""
+                print("\(mode)迁移完成（经由 ferret9d）：源目录 \(report.sourceDirectory)")
+                print("  发现：\(report.totalFound) 条 | 导入：\(report.imported) 条 | 跳过已存在：\(report.skippedExisting) 条 | 指纹核验通过：\(report.verifiedFingerprints) 条")
+                for f in report.failed { fputs("  失败：\(f)\n", stderr) }
+            }
+            exit(report.failed.isEmpty ? 0 : 1)
+        }
+
+        // Offline fallback when targeting a custom `--target` directory or when daemon is not running.
+        let rootURL = URL(fileURLWithPath: (targetRoot as NSString).expandingTildeInPath, isDirectory: true)
+        try SecureFile.ensurePrivateDirectory(rootURL, mode: 0o700)
+        let vaultFile = Ferret9Paths.vaultFile(in: rootURL)
+        let keyProvider = KeychainMasterKeyProvider(
+            service: "com.ferret9.vault.master-key",
+            account: DaemonMode.user.rawValue,
+            fallbackKeyFile: rootURL.appendingPathComponent(".master.key")
+        )
+        let vault = EncryptedVault(fileURL: vaultFile, keyProvider: keyProvider)
+        let report = try V1Migrator.migrate(
+            from: URL(fileURLWithPath: (sourceDir as NSString).expandingTildeInPath, isDirectory: true),
+            into: vault,
+            overwrite: overwrite,
+            dryRun: dryRun
+        )
+        if parsed.jsonOutput {
+            let enc = JSONEncoder()
+            enc.outputFormatting = [.prettyPrinted, .sortedKeys]
+            if let data = try? enc.encode(report), let txt = String(data: data, encoding: .utf8) { print(txt) }
+        } else {
+            let mode = dryRun ? "[DRY-RUN] " : ""
+            print("\(mode)迁移完成：源目录 \(report.sourceDirectory)")
+            print("  发现：\(report.totalFound) 条 | 导入：\(report.imported) 条 | 跳过已存在：\(report.skippedExisting) 条 | 指纹核验通过：\(report.verifiedFingerprints) 条")
+            for f in report.failed { fputs("  失败：\(f)\n", stderr) }
+        }
+        exit(report.failed.isEmpty ? 0 : 1)
+
     case .list:
-        let res = try Client.call(.list, socketPath: socket)
-        printResponse(res)
+        let res = try BrokerClient.call(.list, socketPath: socket)
+        printResponse(res, json: parsed.jsonOutput)
         exit(res.ok ? 0 : 1)
 
     case .inspectFile(let path):
-        // Read file in CLI process (user privilege) and send inline to daemon.
         let file = try readFileData(path)
-        let res = try Client.call(.inspectText(label: file.label, contentBase64: file.data.base64EncodedString()), socketPath: socket)
-        printResponse(res)
+        let res = try BrokerClient.call(.inspectText(label: file.label, contentBase64: file.data.base64EncodedString()), socketPath: socket)
+        printResponse(res, json: parsed.jsonOutput)
         exit(res.ok ? 0 : 1)
 
     case .inspectStdin(let label):
         let data = try readStdinData()
-        let res = try Client.call(.inspectText(label: label, contentBase64: data.base64EncodedString()), socketPath: socket)
-        printResponse(res)
+        let res = try BrokerClient.call(.inspectText(label: label, contentBase64: data.base64EncodedString()), socketPath: socket)
+        printResponse(res, json: parsed.jsonOutput)
         exit(res.ok ? 0 : 1)
 
     case .test(let name):
-        let res = try Client.call(.test(name: name), socketPath: socket)
-        printResponse(res)
+        let res = try BrokerClient.call(.test(name: name), socketPath: socket)
+        printResponse(res, json: parsed.jsonOutput)
         exit(res.ok ? 0 : 1)
 
-    case .addFile(let name, let path):
+    case .addFile(let name, let path, let approval):
         let file = try readFileData(path)
-        let auth = try Grant.issue(uses: 1)
-        let req = Request.addInline(
-            name: name,
-            label: file.label,
-            contentBase64: file.data.base64EncodedString(),
-            origin: file.resolvedPath,
-            overrideName: nil,
-            overrideKind: nil,
-            overrideDetail: nil,
-            authorization: auth
-        )
-        let res = try Client.call(req, socketPath: socket)
-        printResponse(res)
+        let res = try BrokerClient.call(.addInline(
+            name: name, label: file.label, contentBase64: file.data.base64EncodedString(),
+            origin: file.resolvedPath, overrideName: nil, overrideKind: nil, overrideDetail: nil,
+            approval: approval, tags: nil
+        ), socketPath: socket)
+        printResponse(res, json: parsed.jsonOutput)
         exit(res.ok ? 0 : 1)
 
-    case .addStdin(let name, let label):
+    case .addStdin(let name, let label, let approval):
         let data = try readStdinData()
-        let auth = try Grant.issue(uses: 1)
-        let req = Request.addInline(
-            name: name,
-            label: label,
-            contentBase64: data.base64EncodedString(),
-            origin: nil,
-            overrideName: nil,
-            overrideKind: nil,
-            overrideDetail: nil,
-            authorization: auth
-        )
-        let res = try Client.call(req, socketPath: socket)
-        printResponse(res)
+        let res = try BrokerClient.call(.addInline(
+            name: name, label: label, contentBase64: data.base64EncodedString(),
+            origin: nil, overrideName: nil, overrideKind: nil, overrideDetail: nil,
+            approval: approval, tags: nil
+        ), socketPath: socket)
+        printResponse(res, json: parsed.jsonOutput)
         exit(res.ok ? 0 : 1)
 
     case .addBatch:
         let raw = String(data: try readStdinData(), encoding: .utf8) ?? ""
         let lines = raw.split(separator: "\n", omittingEmptySubsequences: true)
-        guard !lines.isEmpty else { throw Ferret9Error.invalid("批量输入为空") }
-        let auth = try Grant.issue(uses: lines.count)
         var okCount = 0
         var failCount = 0
         for line in lines {
             let parts = line.split(separator: "\t", maxSplits: 2).map(String.init)
-            guard parts.count == 3 else {
-                fputs("FAIL\t格式错误\n", stderr)
-                failCount += 1
-                continue
-            }
-            let req = Request.addInline(
-                name: parts[0],
-                label: parts[1],
-                contentBase64: parts[2],
-                origin: nil,
-                overrideName: nil,
-                overrideKind: nil,
-                overrideDetail: nil,
-                authorization: auth
-            )
+            guard parts.count == 3 else { fputs("FAIL\t格式错误\n", stderr); failCount += 1; continue }
             do {
-                let res = try Client.call(req, socketPath: socket)
-                if res.ok {
-                    okCount += 1
-                    print("OK\t\(parts[0])")
-                } else {
-                    failCount += 1
-                    fputs("FAIL\t\(parts[0])\t\(res.message)\n", stderr)
-                }
+                let res = try BrokerClient.call(.addInline(
+                    name: parts[0], label: parts[1], contentBase64: parts[2],
+                    origin: nil, overrideName: nil, overrideKind: nil, overrideDetail: nil,
+                    approval: nil, tags: nil
+                ), socketPath: socket)
+                if res.ok { okCount += 1; print("OK\t\(parts[0])") }
+                else { failCount += 1; fputs("FAIL\t\(parts[0])\t\(res.message)\n", stderr) }
             } catch {
-                failCount += 1
-                fputs("FAIL\t\(parts[0])\t\(error.localizedDescription)\n", stderr)
+                failCount += 1; fputs("FAIL\t\(parts[0])\t\(error.localizedDescription)\n", stderr)
             }
         }
         print("added \(okCount) failed \(failCount)")
         exit(failCount == 0 ? 0 : 1)
 
     case .rename(let name, let detail):
-        let auth = try Grant.issue(uses: 1)
-        let req = Request.update(
-            name: name,
-            detail: detail,
-            clearDetail: detail.isEmpty,
-            kind: nil,
-            rename: nil,
-            authorization: auth
-        )
-        let res = try Client.call(req, socketPath: socket)
-        printResponse(res)
+        let res = try BrokerClient.call(.update(
+            name: name, detail: detail, clearDetail: detail.isEmpty, kind: nil, rename: nil, approval: nil, tags: nil
+        ), socketPath: socket)
+        printResponse(res, json: parsed.jsonOutput)
         exit(res.ok ? 0 : 1)
 
-    case .replaceFile(let name, let path, let candidate):
+    case .setApproval(let name, let policy):
+        let res = try BrokerClient.call(.update(
+            name: name, detail: nil, clearDetail: nil, kind: nil, rename: nil, approval: policy, tags: nil
+        ), socketPath: socket)
+        printResponse(res, json: parsed.jsonOutput)
+        exit(res.ok ? 0 : 1)
+
+    case .replaceFile(let name, let path, let cand):
         let file = try readFileData(path)
-        let auth = try Grant.issue(uses: 1)
-        let req = Request.updateInline(
-            name: name,
-            candidateName: candidate,
-            label: file.label,
-            contentBase64: file.data.base64EncodedString(),
-            origin: file.resolvedPath,
-            authorization: auth
-        )
-        let res = try Client.call(req, socketPath: socket)
-        printResponse(res)
+        let res = try BrokerClient.call(.replaceInline(
+            name: name, candidateName: cand, label: file.label,
+            contentBase64: file.data.base64EncodedString(), origin: file.resolvedPath
+        ), socketPath: socket)
+        printResponse(res, json: parsed.jsonOutput)
         exit(res.ok ? 0 : 1)
 
-    case .replaceStdin(let name, let label, let candidate):
+    case .replaceStdin(let name, let label, let cand):
         let data = try readStdinData()
-        let auth = try Grant.issue(uses: 1)
-        let req = Request.updateInline(
-            name: name,
-            candidateName: candidate,
-            label: label,
-            contentBase64: data.base64EncodedString(),
-            origin: nil,
-            authorization: auth
-        )
-        let res = try Client.call(req, socketPath: socket)
-        printResponse(res)
+        let res = try BrokerClient.call(.replaceInline(
+            name: name, candidateName: cand, label: label,
+            contentBase64: data.base64EncodedString(), origin: nil
+        ), socketPath: socket)
+        printResponse(res, json: parsed.jsonOutput)
         exit(res.ok ? 0 : 1)
 
     case .delete(let name):
-        let auth = try Grant.issue(uses: 1)
-        let res = try Client.call(.delete(name: name, authorization: auth), socketPath: socket)
-        printResponse(res)
+        let res = try BrokerClient.call(.delete(name: name), socketPath: socket)
+        printResponse(res, json: parsed.jsonOutput)
+        exit(res.ok ? 0 : 1)
+
+    case .audit(let limit, let cred, let sess, let onlyWrites):
+        let res = try BrokerClient.call(.auditList(limit: limit, credential: cred, session: sess, onlyWrites: onlyWrites), socketPath: socket)
+        printResponse(res, json: parsed.jsonOutput)
+        exit(res.ok ? 0 : 1)
+
+    case .approvalsList:
+        let res = try BrokerClient.call(.pendingApprovals, socketPath: socket)
+        printResponse(res, json: parsed.jsonOutput)
+        exit(res.ok ? 0 : 1)
+
+    case .approve(let id):
+        let res = try BrokerClient.call(.resolveApproval(id: id, approve: true, reason: "CLI 手动批准"), socketPath: socket)
+        printResponse(res, json: parsed.jsonOutput)
+        exit(res.ok ? 0 : 1)
+
+    case .deny(let id, let reason):
+        let res = try BrokerClient.call(.resolveApproval(id: id, approve: false, reason: reason), socketPath: socket)
+        printResponse(res, json: parsed.jsonOutput)
         exit(res.ok ? 0 : 1)
 
     case .run(let name, let reviewed, let timeoutSeconds, let command):
-        let res = try Client.call(.material(name: name), socketPath: socket)
-        guard res.ok, let got = res.material else {
-            throw Ferret9Error.unavailable(res.message.isEmpty ? "没有这条凭据" : res.message)
-        }
-        let item = StoredCredential(name: got.name, kind: got.kind, fields: got.fields, secrets: got.secrets)
         let requireReview = ProcessInfo.processInfo.environment["FERRET9_REQUIRE_REVIEW"] == "1"
-        let outcome = Runner.run(
-            item: item,
+        let execReq = ExecRequest(
+            name: name,
             command: command,
+            cwd: FileManager.default.currentDirectoryPath,
             reviewed: reviewed,
-            secrets: item.secrets,
+            session: sessionID(),
             timeoutSeconds: timeoutSeconds,
-            requireReviewForWrites: requireReview
+            requireReviewForWrites: requireReview,
+            passthroughEnv: passthroughEnv()
         )
-        AuditLog.record(
-            AuditLog.Entry(
-                time: Fingerprint.stamp(),
-                session: sessionID(),
-                name: name,
-                kind: item.kind,
-                command: command.joined(separator: " "),
-                reviewed: reviewed,
-                writeOperation: outcome.writeOperation,
-                status: outcome.status,
-                output: outcome.output
-            ),
-            secrets: item.secrets
+        let exitInfo = try BrokerClient.exec(
+            execReq,
+            socketPath: socket,
+            onStdout: { FileHandle.standardOutput.write($0) },
+            onStderr: { FileHandle.standardError.write($0) },
+            onNotice: { fputs("[ferret9] \($0)\n", stderr) }
         )
-        // Preserve stdout/stderr separation so pipes (`| jq`) stay clean!
-        if !outcome.stdout.isEmpty {
-            print(outcome.stdout)
-        }
-        if !outcome.stderr.isEmpty {
-            fputs(outcome.stderr + "\n", stderr)
-        }
-        exit(outcome.status)
+        exit(exitInfo.status)
     }
 } catch let err as Ferret9Error {
     fputs((err.errorDescription ?? err.localizedDescription) + "\n", stderr)

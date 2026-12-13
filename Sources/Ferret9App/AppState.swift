@@ -1,0 +1,371 @@
+import AppKit
+import Ferret9Core
+import Foundation
+import SwiftUI
+
+enum AppTab: String, CaseIterable, Identifiable {
+    case vault = "凭据列表"
+    case audit = "审计日志"
+    var id: String { rawValue }
+}
+
+enum SidebarSelection: Hashable {
+    case candidate(String)
+    case credential(String)
+}
+
+struct CandidateDraft: Equatable {
+    var name: String
+    var kind: String
+    var detail: String
+    var approval: ApprovalPolicy
+}
+
+struct ActiveImportSession {
+    var label: String
+    var originPath: String?
+    var payload: Data
+}
+
+@MainActor
+final class AppState: ObservableObject {
+    @Published var credentials: [CredentialSummary] = []
+    @Published var candidates: [ImportCandidate] = []
+    @Published var candidateDrafts: [String: CandidateDraft] = [:]
+    @Published var audits: [AuditEntry] = []
+    @Published var pendingApprovals: [PendingApproval] = []
+    @Published var daemonStatus: DaemonStatus?
+
+    @Published var selectedTab: AppTab = .vault
+    @Published var selection: SidebarSelection?
+    @Published var isDrawerOpen: Bool = true
+    @Published var searchText: String = ""
+    @Published var kindFilter: String = "all" // "all" | "protected" | specific kind
+    @Published var auditWritesOnly: Bool = false
+    @Published var auditSearchText: String = ""
+
+    @Published var isBusy: Bool = false
+    @Published var statusMessage: String = ""
+    @Published var showImportSheet: Bool = false
+    @Published var requireBiometricForApprovals: Bool = true
+
+    var activeImport: ActiveImportSession?
+    private var pollTask: Task<Void, Never>?
+
+    init() {
+        startPollingApprovals()
+    }
+
+    deinit {
+        pollTask?.cancel()
+    }
+
+    var availableKinds: [String] {
+        Array(Set(credentials.map(\.kind))).sorted()
+    }
+
+    var protectedCount: Int {
+        credentials.filter { $0.approval != .never }.count
+    }
+
+    var filteredCredentials: [CredentialSummary] {
+        let q = searchText.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        return credentials.filter { item in
+            let kindOK: Bool
+            if kindFilter == "all" {
+                kindOK = true
+            } else if kindFilter == "protected" {
+                kindOK = item.approval != .never
+            } else {
+                kindOK = item.kind == kindFilter
+            }
+            let queryOK = q.isEmpty
+                || item.name.lowercased().contains(q)
+                || item.kind.lowercased().contains(q)
+                || item.detail.lowercased().contains(q)
+                || item.fingerprint.lowercased().contains(q)
+            return kindOK && queryOK
+        }
+    }
+
+    var filteredAudits: [AuditEntry] {
+        let q = auditSearchText.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        return audits.filter { entry in
+            let writeOK = !auditWritesOnly || entry.writeOperation
+            let queryOK = q.isEmpty
+                || entry.credential.lowercased().contains(q)
+                || entry.command.lowercased().contains(q)
+                || entry.session.lowercased().contains(q)
+                || entry.action.lowercased().contains(q)
+            return writeOK && queryOK
+        }
+    }
+
+    func draft(for candidate: ImportCandidate) -> CandidateDraft {
+        candidateDrafts[candidate.name] ?? CandidateDraft(
+            name: candidate.name,
+            kind: candidate.kind,
+            detail: candidate.detail,
+            approval: .never
+        )
+    }
+
+    func updateDraft(for originalName: String, _ draft: CandidateDraft) {
+        candidateDrafts[originalName] = draft
+    }
+
+    func selectCredential(_ name: String) {
+        selection = .credential(name)
+        isDrawerOpen = true
+    }
+
+    func selectCandidate(_ name: String) {
+        selection = .candidate(name)
+        isDrawerOpen = true
+    }
+
+    func copyCommand(for name: String, kind: String) {
+        let cmd = ProviderRegistry.shared.exampleCommand(name: name, kind: kind)
+        NSPasteboard.general.clearContents()
+        NSPasteboard.general.setString(cmd, forType: .string)
+        statusMessage = "已复制：\(cmd)"
+    }
+
+    func reloadAll() {
+        runAction {
+            async let statusRes = BrokerClient.callAsync(.status)
+            async let listRes = BrokerClient.callAsync(.list)
+            async let auditRes = BrokerClient.callAsync(.auditList(limit: 200, credential: nil, session: nil, onlyWrites: false))
+            async let approvalRes = BrokerClient.callAsync(.pendingApprovals)
+
+            let st = try await statusRes
+            let list = try await listRes
+            let aud = try await auditRes
+            let app = try await approvalRes
+
+            self.daemonStatus = st.status
+            if list.ok {
+                self.credentials = list.credentials
+                if self.selection == nil, let first = list.credentials.first {
+                    self.selection = .credential(first.name)
+                }
+            }
+            if aud.ok { self.audits = aud.audits }
+            if app.ok { self.pendingApprovals = app.approvals }
+            self.statusMessage = list.message
+        }
+    }
+
+    func refreshAudits() {
+        runAction {
+            let res = try await BrokerClient.callAsync(.auditList(limit: 200, credential: nil, session: nil, onlyWrites: false))
+            if res.ok {
+                self.audits = res.audits
+                self.statusMessage = res.message
+            }
+        }
+    }
+
+    func inspectImport(
+        data: Data,
+        label: String,
+        originPath: String?,
+        defaultKind: String = "",
+        defaultDetail: String = ""
+    ) {
+        activeImport = ActiveImportSession(label: label, originPath: originPath, payload: data)
+        runAction {
+            let res = try await BrokerClient.callAsync(.inspectText(label: label, contentBase64: data.base64EncodedString()))
+            self.statusMessage = res.message
+            if res.ok {
+                self.candidates = res.candidates
+                self.candidateDrafts = [:]
+                for cand in res.candidates {
+                    self.candidateDrafts[cand.name] = CandidateDraft(
+                        name: cand.name,
+                        kind: defaultKind.isEmpty ? cand.kind : defaultKind,
+                        detail: defaultDetail.isEmpty ? cand.detail : defaultDetail,
+                        approval: .never
+                    )
+                }
+                if let first = res.candidates.first {
+                    self.selectedTab = .vault
+                    self.selection = .candidate(first.name)
+                    self.isDrawerOpen = true
+                }
+                self.showImportSheet = false
+            }
+        }
+    }
+
+    func importCandidates(_ targets: [ImportCandidate]) {
+        guard let session = activeImport, !targets.isEmpty else { return }
+        let draftsSnapshot = candidateDrafts
+        runAction {
+            var added = 0
+            var failed: [String] = []
+            var lastName: String?
+
+            for item in targets {
+                let draft = draftsSnapshot[item.name]
+                let overrideName = (draft?.name.isEmpty == false && draft?.name != item.name) ? draft?.name : nil
+                let overrideKind = (draft?.kind.isEmpty == false) ? draft?.kind : nil
+                let overrideDetail = (draft?.detail.isEmpty == false) ? draft?.detail : nil
+
+                let res = try await BrokerClient.callAsync(.addInline(
+                    name: item.name,
+                    label: session.label,
+                    contentBase64: session.payload.base64EncodedString(),
+                    origin: session.originPath,
+                    overrideName: overrideName,
+                    overrideKind: overrideKind,
+                    overrideDetail: overrideDetail,
+                    approval: draft?.approval ?? .never,
+                    tags: nil
+                ))
+                if res.ok {
+                    added += 1
+                    lastName = overrideName ?? item.name
+                    self.credentials = res.credentials
+                    self.candidates.removeAll { $0.name == item.name }
+                    self.candidateDrafts.removeValue(forKey: item.name)
+                } else {
+                    failed.append("\(item.name)（\(res.message)）")
+                }
+            }
+
+            if self.candidates.isEmpty {
+                self.activeImport = nil
+            }
+            if let nextCand = self.candidates.first {
+                self.selection = .candidate(nextCand.name)
+            } else if let lastName {
+                self.selection = .credential(lastName)
+            }
+            self.statusMessage = failed.isEmpty
+                ? "已入库 \(added) 条"
+                : "入库 \(added) 条，失败 \(failed.count) 条：\(failed.joined(separator: "、"))"
+        }
+    }
+
+    func discardCandidates() {
+        candidates = []
+        candidateDrafts = [:]
+        activeImport = nil
+        if case .candidate = selection {
+            selection = credentials.first.map { .credential($0.name) }
+        }
+    }
+
+    func saveCredential(originalName: String, newName: String, kind: String, detail: String, approval: ApprovalPolicy) {
+        let trimmedName = newName.trimmingCharacters(in: .whitespacesAndNewlines)
+        let trimmedKind = kind.trimmingCharacters(in: .whitespacesAndNewlines)
+        let trimmedDetail = detail.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmedName.isEmpty else {
+            statusMessage = "名称不能为空"
+            return
+        }
+        runAction {
+            let res = try await BrokerClient.callAsync(.update(
+                name: originalName,
+                detail: trimmedDetail.isEmpty ? nil : trimmedDetail,
+                clearDetail: trimmedDetail.isEmpty,
+                kind: trimmedKind.isEmpty ? nil : trimmedKind,
+                rename: trimmedName == originalName ? nil : trimmedName,
+                approval: approval,
+                tags: nil
+            ))
+            self.statusMessage = res.message
+            if res.ok {
+                self.credentials = res.credentials
+                self.selection = .credential(trimmedName)
+                if self.kindFilter != "all" && self.kindFilter != "protected" && !trimmedKind.isEmpty && trimmedKind != self.kindFilter {
+                    self.kindFilter = "all"
+                }
+            }
+        }
+    }
+
+    func replaceCredential(name: String, fileURL: URL) {
+        guard let data = try? Data(contentsOf: fileURL) else {
+            statusMessage = "无法读取文件 \(fileURL.lastPathComponent)"
+            return
+        }
+        runAction {
+            let res = try await BrokerClient.callAsync(.replaceInline(
+                name: name,
+                candidateName: nil,
+                label: fileURL.lastPathComponent,
+                contentBase64: data.base64EncodedString(),
+                origin: fileURL.path
+            ))
+            self.statusMessage = res.message
+            if res.ok {
+                self.credentials = res.credentials
+            }
+        }
+    }
+
+    func deleteCredential(name: String) {
+        runAction {
+            let res = try await BrokerClient.callAsync(.delete(name: name))
+            self.statusMessage = res.message
+            if res.ok {
+                self.credentials = res.credentials
+                self.selection = self.credentials.first.map { .credential($0.name) }
+            }
+        }
+    }
+
+    func testCredential(name: String) {
+        runAction {
+            self.statusMessage = "正在探测 \(name)…"
+            let res = try await BrokerClient.callAsync(.test(name: name))
+            self.statusMessage = res.message
+        }
+    }
+
+    func resolveApproval(_ item: PendingApproval, approve: Bool) {
+        runAction {
+            if approve && self.requireBiometricForApprovals {
+                try await BiometricAuth.authenticate(reason: "批准执行 \(item.credential): \(item.command)")
+            }
+            let res = try await BrokerClient.callAsync(.resolveApproval(
+                id: item.id,
+                approve: approve,
+                reason: approve ? "通过 Touch ID / 本机验证批准" : "用户在 Ferret9 中拒绝"
+            ))
+            self.statusMessage = res.message
+            if res.ok {
+                self.pendingApprovals = res.approvals
+            }
+        }
+    }
+
+    private func startPollingApprovals() {
+        pollTask = Task { [weak self] in
+            while !Task.isCancelled {
+                try? await Task.sleep(nanoseconds: 1_500_000_000)
+                guard let self else { break }
+                if let res = try? await BrokerClient.callAsync(.pendingApprovals, timeoutSeconds: 3), res.ok {
+                    if self.pendingApprovals != res.approvals {
+                        self.pendingApprovals = res.approvals
+                    }
+                }
+            }
+        }
+    }
+
+    private func runAction(_ work: @escaping @MainActor () async throws -> Void) {
+        guard !isBusy else { return }
+        isBusy = true
+        Task { @MainActor in
+            do {
+                try await work()
+            } catch {
+                self.statusMessage = (error as? Ferret9Error)?.errorDescription ?? error.localizedDescription
+            }
+            self.isBusy = false
+        }
+    }
+}

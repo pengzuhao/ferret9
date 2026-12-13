@@ -26,9 +26,9 @@ jobs:
             *) echo "tag 必须是 v主.次.修订" >&2; exit 1 ;;
           esac
           want="${TAG#v}"
-          got="$(sed -n 's/.*static let version = "\([^"]*\)".*/\1/p' Sources/Ferret9Core/Protocol.swift)"
+          got="$(sed -n 's/.*static let version = "\([^"]*\)".*/\1/p' Sources/Ferret9Core/Protocol/Paths.swift)"
           if [[ "$got" != "$want" ]]; then
-            echo "Protocol.swift 里的版本是 $got，tag 是 $want" >&2
+            echo "Paths.swift 里的版本是 $got，tag 是 $want" >&2
             exit 1
           fi
 

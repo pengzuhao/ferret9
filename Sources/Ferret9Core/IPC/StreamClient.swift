@@ -1,0 +1,366 @@
+import Darwin
+import Foundation
+
+public struct ExecExit: Equatable, Sendable {
+    public var status: Int32
+    public var blocked: Bool
+    public var timedOut: Bool
+}
+
+public enum BrokerClient {
+    public static func call(
+        _ request: Request,
+        socketPath: String = Ferret9Paths.defaultSocketPath(),
+        timeoutSeconds: Int = 35
+    ) throws -> Response {
+        let fd = try LocalSocket.connect(socketPath, timeoutSeconds: timeoutSeconds)
+        defer { Darwin.close(fd) }
+        try LocalSocket.send(fd, Wire.encode(request))
+        let frame = try Wire.decode(StreamFrame.self, from: LocalSocket.receive(fd))
+        if case .response(let res) = frame {
+            return res
+        }
+        throw Ferret9Error.invalid("意外的流式响应帧")
+    }
+
+    public static func callAsync(
+        _ request: Request,
+        socketPath: String = Ferret9Paths.defaultSocketPath(),
+        timeoutSeconds: Int = 35
+    ) async throws -> Response {
+        try await withCheckedThrowingContinuation { continuation in
+            DispatchQueue.global(qos: .userInitiated).async {
+                do {
+                    let response = try call(request, socketPath: socketPath, timeoutSeconds: timeoutSeconds)
+                    continuation.resume(returning: response)
+                } catch {
+                    continuation.resume(throwing: error)
+                }
+            }
+        }
+    }
+
+    public static func exec(
+        _ request: ExecRequest,
+        socketPath: String = Ferret9Paths.defaultSocketPath(),
+        onStdout: (Data) -> Void,
+        onStderr: (Data) -> Void,
+        onNotice: (String) -> Void
+    ) throws -> ExecExit {
+        let sockTimeout = max(90, Int(request.timeoutSeconds) + 75)
+        let fd = try LocalSocket.connect(socketPath, timeoutSeconds: sockTimeout)
+        defer { Darwin.close(fd) }
+        try LocalSocket.send(fd, Wire.encode(Request.exec(request)))
+
+        while true {
+            let data = try LocalSocket.receive(fd)
+            let frame = try Wire.decode(StreamFrame.self, from: data)
+            switch frame {
+            case .stdout(let chunk):
+                onStdout(chunk)
+            case .stderr(let chunk):
+                onStderr(chunk)
+            case .notice(let text):
+                onNotice(text)
+            case .exit(let status, let blocked, let timedOut):
+                return ExecExit(status: status, blocked: blocked, timedOut: timedOut)
+            case .response(let res):
+                if !res.ok {
+                    onStderr(Data((res.message + "\n").utf8))
+                    return ExecExit(status: 2, blocked: false, timedOut: false)
+                }
+                return ExecExit(status: 0, blocked: false, timedOut: false)
+            }
+        }
+    }
+}
+
+/// Core request router inside `ferret9d` handling vault management, audits, approvals,
+/// and broker-side streaming command execution.
+public final class BrokerRouter: @unchecked Sendable {
+    public let vault: EncryptedVault
+    public let audit: AuditStore
+    public let approvalGate: ApprovalGate
+    public let registry: ProviderRegistry
+    public let mode: DaemonMode
+    public let socketPath: String
+
+    public init(
+        vault: EncryptedVault,
+        audit: AuditStore,
+        approvalGate: ApprovalGate = ApprovalGate(),
+        registry: ProviderRegistry = .shared,
+        mode: DaemonMode = .user,
+        socketPath: String = Ferret9Paths.userSocket
+    ) {
+        self.vault = vault
+        self.audit = audit
+        self.approvalGate = approvalGate
+        self.registry = registry
+        self.mode = mode
+        self.socketPath = socketPath
+    }
+
+    public func dispatch(
+        _ request: Request,
+        peer: PeerIdentity?,
+        emit: @escaping @Sendable (StreamFrame) -> Void
+    ) {
+        if case .exec(let execReq) = request {
+            handleExec(execReq, peer: peer, emit: emit)
+            return
+        }
+        let response = handleUnary(request, peer: peer)
+        emit(.response(response))
+    }
+
+    public func handleUnary(_ request: Request, peer: PeerIdentity? = nil) -> Response {
+        do {
+            switch request {
+            case .ping:
+                return Response(ok: true, message: "ok", version: Ferret9Paths.version)
+
+            case .status:
+                let st = DaemonStatus(
+                    version: Ferret9Paths.version,
+                    mode: mode,
+                    vaultPath: vault.fileURL.path,
+                    socketPath: socketPath,
+                    credentialCount: (try? vault.count()) ?? 0,
+                    pendingApprovalCount: approvalGate.pendingCount(),
+                    customProviderCount: registry.customCount
+                )
+                return Response(ok: true, message: "ok", version: Ferret9Paths.version, status: st)
+
+            case .list:
+                let items = try vault.list()
+                let msg = items.isEmpty ? "没有已纳管凭据" : "已纳管 \(items.count) 条"
+                return Response(ok: true, message: msg, credentials: items)
+
+            case .inspectText(let label, let b64):
+                guard let data = Data(base64Encoded: b64) else { throw Ferret9Error.invalid("Base64 无效") }
+                let (candidates, diag) = Importer.analyze(data: data, source: label, registry: registry)
+                let report = InspectReport(
+                    encoding: diag.encoding,
+                    segmentCount: diag.segmentCount,
+                    attempts: diag.attempts,
+                    warnings: diag.warnings
+                )
+                if candidates.isEmpty {
+                    let hints = diag.attempts.isEmpty ? "" : " 已尝试：\(diag.attempts.joined(separator: "、"))。"
+                    return Response(ok: true, message: "没有识别出凭据。\(hints)", candidates: [], inspect: report)
+                }
+                let low = candidates.filter { $0.confidence == .low }.count
+                var msg = "识别到 \(candidates.count) 条"
+                if low > 0 { msg += "（\(low) 条低置信）" }
+                return Response(ok: true, message: msg, candidates: candidates, inspect: report)
+
+            case .addInline(let name, let label, let b64, let origin, let overrideName, let overrideKind, let overrideDetail, let approval, let tags):
+                guard let data = Data(base64Encoded: b64) else { throw Ferret9Error.invalid("Base64 无效") }
+                var prepared = try Importer.select(data, source: label, name: name, registry: registry)
+                if let overrideName, !overrideName.isEmpty {
+                    try EncryptedVault.validateName(overrideName)
+                    prepared.name = overrideName
+                }
+                if let overrideKind, !overrideKind.isEmpty {
+                    try EncryptedVault.validateKind(overrideKind)
+                    prepared.kind = overrideKind
+                }
+                if let overrideDetail, !overrideDetail.isEmpty {
+                    prepared.detail = overrideDetail
+                }
+                let recordedOrigin = (origin?.isEmpty == false) ? origin : (label.contains("/") ? label : nil)
+                let stored = prepared.toStored(
+                    source: recordedOrigin,
+                    approval: approval ?? .never,
+                    tags: tags ?? []
+                )
+                try vault.add(stored)
+                audit.append(AuditEntry(
+                    action: "add",
+                    credential: stored.name,
+                    kind: stored.kind,
+                    peerPID: peer?.pid,
+                    peerPath: peer?.executablePath
+                ))
+                return Response(ok: true, message: "已添加 \(stored.name)", credentials: try vault.list())
+
+            case .update(let name, let detail, let clearDetail, let kind, let rename, let approval, let tags):
+                try vault.update(
+                    name: name,
+                    detail: detail,
+                    clearDetail: clearDetail ?? false,
+                    kind: kind,
+                    rename: rename,
+                    approval: approval,
+                    tags: tags
+                )
+                let shown = (rename?.isEmpty == false) ? rename! : name
+                audit.append(AuditEntry(
+                    action: "update",
+                    credential: shown,
+                    peerPID: peer?.pid,
+                    peerPath: peer?.executablePath
+                ))
+                return Response(ok: true, message: "已更新 \(shown)", credentials: try vault.list())
+
+            case .replaceInline(let name, let candidateName, let label, let b64, let origin):
+                guard let data = Data(base64Encoded: b64) else { throw Ferret9Error.invalid("Base64 无效") }
+                let existing = try vault.record(name: name)
+                let replacement = try selectReplacement(
+                    data: data,
+                    source: label,
+                    targetName: name,
+                    candidateName: candidateName,
+                    existingKind: existing.kind
+                )
+                try vault.replace(name: name, with: replacement, origin: origin)
+                audit.append(AuditEntry(
+                    action: "replace",
+                    credential: name,
+                    kind: replacement.kind,
+                    peerPID: peer?.pid,
+                    peerPath: peer?.executablePath
+                ))
+                return Response(ok: true, message: "已替换 \(name)", credentials: try vault.list())
+
+            case .delete(let name):
+                try vault.delete(name: name)
+                audit.append(AuditEntry(
+                    action: "delete",
+                    credential: name,
+                    peerPID: peer?.pid,
+                    peerPath: peer?.executablePath
+                ))
+                return Response(ok: true, message: "已删除 \(name)", credentials: try vault.list())
+
+            case .test(let name):
+                let item = try vault.record(name: name)
+                let result = ProbeEngine.run(item, registry: registry)
+                let secrets = (try? vault.allSecrets()) ?? item.secrets
+                if Redactor.containsSecret(result, secrets: secrets) {
+                    return Response(ok: false, message: "输出已拦截")
+                }
+                return Response(ok: true, message: result)
+
+            case .auditList(let limit, let credential, let session, let onlyWrites):
+                let entries = audit.query(
+                    limit: limit,
+                    credential: credential,
+                    session: session,
+                    onlyWrites: onlyWrites ?? false
+                )
+                return Response(ok: true, message: "共 \(entries.count) 条审计记录", audits: entries)
+
+            case .pendingApprovals:
+                let list = approvalGate.pendingList()
+                return Response(ok: true, message: "待审批 \(list.count) 条", approvals: list)
+
+            case .resolveApproval(let id, let approve, let reason):
+                let ok = approvalGate.resolve(id: id, approve: approve, reason: reason)
+                return Response(
+                    ok: ok,
+                    message: ok ? (approve ? "已批准 \(id)" : "已拒绝 \(id)") : "未找到审批单 \(id)",
+                    approvals: approvalGate.pendingList()
+                )
+
+            case .migrateFromV1(let sourceDir, let overwrite, let dryRun):
+                let expanded = (sourceDir as NSString).expandingTildeInPath
+                let report = try V1Migrator.migrate(
+                    from: URL(fileURLWithPath: expanded, isDirectory: true),
+                    into: vault,
+                    overwrite: overwrite,
+                    dryRun: dryRun
+                )
+                audit.append(AuditEntry(
+                    action: "migrate-v1",
+                    credential: "*",
+                    command: "imported=\(report.imported) skipped=\(report.skippedExisting) verified=\(report.verifiedFingerprints)",
+                    peerPID: peer?.pid,
+                    peerPath: peer?.executablePath
+                ))
+                let ok = report.failed.isEmpty
+                let msg = "迁移完成：发现 \(report.totalFound) 条，导入 \(report.imported) 条，跳过 \(report.skippedExisting) 条，指纹核验 \(report.verifiedFingerprints) 条"
+                return Response(ok: ok, message: msg, credentials: try vault.list(), migration: report)
+
+            case .exec:
+                return Response(ok: false, message: "请使用流式接口执行命令")
+            }
+        } catch let err as Ferret9Error {
+            return Response(ok: false, message: err.errorDescription ?? "错误")
+        } catch {
+            return Response(ok: false, message: error.localizedDescription)
+        }
+    }
+
+    private func handleExec(
+        _ req: ExecRequest,
+        peer: PeerIdentity?,
+        emit: @escaping @Sendable (StreamFrame) -> Void
+    ) {
+        let item: StoredCredential
+        do {
+            item = try vault.record(name: req.name)
+        } catch let err as Ferret9Error {
+            emit(.response(Response(ok: false, message: err.errorDescription ?? "未找到凭据")))
+            return
+        } catch {
+            emit(.response(Response(ok: false, message: error.localizedDescription)))
+            return
+        }
+
+        let allSecrets = (try? vault.allSecrets()) ?? item.secrets
+        let outcome = BrokerExecutor.execute(
+            item: item,
+            request: req,
+            allVaultSecrets: allSecrets,
+            peer: peer,
+            registry: registry,
+            approvalGate: approvalGate,
+            emit: emit
+        )
+
+        audit.append(
+            AuditEntry(
+                action: "exec",
+                session: req.session,
+                credential: item.name,
+                kind: item.kind,
+                command: req.command.joined(separator: " "),
+                reviewed: req.reviewed,
+                writeOperation: outcome.writeOperation,
+                approvedByHuman: outcome.approvedByHuman,
+                blocked: outcome.blocked,
+                status: outcome.status,
+                durationMs: outcome.durationMs,
+                peerPID: peer?.pid,
+                peerPath: peer?.executablePath,
+                outputPreview: outcome.combinedOutput
+            ),
+            secrets: allSecrets
+        )
+    }
+
+    private func selectReplacement(
+        data: Data,
+        source: String,
+        targetName: String,
+        candidateName: String?,
+        existingKind: String
+    ) throws -> PreparedCredential {
+        let (items, _) = Importer.prepare(data: data, source: source, registry: registry)
+        guard !items.isEmpty else {
+            throw Ferret9Error.invalid("新内容中未识别出有效凭据")
+        }
+        if let wanted = candidateName, !wanted.isEmpty {
+            if let hit = items.first(where: { $0.name == wanted }) { return hit }
+            throw Ferret9Error.notFound(wanted)
+        }
+        if let exact = items.first(where: { $0.name == targetName }) { return exact }
+        if items.count == 1 { return items[0] }
+        let sameKind = items.filter { $0.kind == existingKind }
+        if sameKind.count == 1 { return sameKind[0] }
+        let names = items.map(\.name).joined(separator: "、")
+        throw Ferret9Error.invalid("新文件包含多条候选（\(names)），请用 --candidate 指定")
+    }
+}

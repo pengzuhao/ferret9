@@ -1,7 +1,7 @@
 #!/bin/bash
 set -euo pipefail
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
-VER="$(sed -n 's/.*static let version = "\([^"]*\)".*/\1/p' "$ROOT/Sources/Ferret9Core/Protocol.swift")"
+VER="$(sed -n 's/.*static let version = "\([^"]*\)".*/\1/p' "$ROOT/Sources/Ferret9Core/Protocol/Paths.swift")"
 test -n "$VER"
 
 STAGE="$(mktemp -d /tmp/ferret9-pkg.XXXXXX)"
@@ -11,49 +11,26 @@ BIN="$STAGE/bin"
 bash "$ROOT/scripts/test.sh"
 bash "$ROOT/scripts/build.sh" "$BIN"
 
-APP="$STAGE/Ferret9.app"
-mkdir -p "$APP/Contents/MacOS" "$STAGE/payload/usr/local/bin" "$STAGE/payload/Library/PrivilegedHelperTools" "$STAGE/payload/Library/LaunchDaemons" "$STAGE/scripts"
-cp "$BIN/Ferret9" "$APP/Contents/MacOS/Ferret9"
-chmod 755 "$APP/Contents/MacOS/Ferret9"
+# Refresh local build/bin as well for convenient local scripts.
+mkdir -p "$ROOT/build/bin"
+cp "$BIN/ferret9d" "$BIN/ferret9-cli" "$BIN/Ferret9" "$ROOT/build/bin/"
 
-ICON_SRC="$ROOT/docs/app-icon.png"
+APP="$STAGE/Ferret9.app"
+mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources/bin" "$STAGE/payload/usr/local/bin"
+cp "$BIN/Ferret9" "$APP/Contents/MacOS/Ferret9"
+cp "$BIN/ferret9d" "$APP/Contents/Resources/bin/ferret9d"
+cp "$BIN/ferret9-cli" "$APP/Contents/Resources/bin/ferret9"
+chmod 755 "$APP/Contents/MacOS/Ferret9" "$APP/Contents/Resources/bin/ferret9d" "$APP/Contents/Resources/bin/ferret9"
+
 ICON_BUNDLE="$ROOT/packaging/AppIcon.icns"
+ICON_PLIST=""
 if [[ -f "$ICON_BUNDLE" ]]; then
-  mkdir -p "$APP/Contents/Resources"
   cp "$ICON_BUNDLE" "$APP/Contents/Resources/AppIcon.icns"
   ICON_PLIST=$'\n<key>CFBundleIconFile</key><string>AppIcon</string>'
-elif [[ -f "$ICON_SRC" ]]; then
-  mkdir -p "$APP/Contents/Resources"
-  ICONSET="$STAGE/AppIcon.iconset"
-  rm -rf "$ICONSET"
-  mkdir -p "$ICONSET"
-  declare -a SIZES=(16 32 128 256 512)
-  for size in "${SIZES[@]}"; do
-    sips -z "$size" "$size" "$ICON_SRC" --out "$ICONSET/icon_${size}x${size}.png" >/dev/null
-    dbl=$((size * 2))
-    if [[ "$size" -eq 512 ]]; then dbl=1024; fi
-    sips -z "$dbl" "$dbl" "$ICON_SRC" --out "$ICONSET/icon_${size}x${size}@2x.png" >/dev/null
-  done
-  if iconutil -c icns "$ICONSET" -o "$APP/Contents/Resources/AppIcon.icns" 2>/dev/null; then
-    ICON_PLIST=$'\n<key>CFBundleIconFile</key><string>AppIcon</string>'
-  else
-    ICON_PLIST=""
-  fi
-  rm -rf "$ICONSET"
-else
-  ICON_PLIST=""
 fi
 if [[ -f "$ROOT/packaging/menubar.png" ]]; then
-  mkdir -p "$APP/Contents/Resources"
   cp "$ROOT/packaging/menubar.png" "$APP/Contents/Resources/menubar.png"
 fi
-
-cp "$BIN/ferret9-cli" "$STAGE/payload/usr/local/bin/ferret9"
-cp "$BIN/ferret9-service" "$STAGE/payload/Library/PrivilegedHelperTools/ferret9-service"
-chmod 755 "$STAGE/payload/usr/local/bin/ferret9" "$STAGE/payload/Library/PrivilegedHelperTools/ferret9-service"
-cp "$ROOT/packaging/com.ferret9.service.plist" "$STAGE/payload/Library/LaunchDaemons/com.ferret9.service.plist"
-cp "$ROOT/packaging/scripts/preinstall" "$ROOT/packaging/scripts/postinstall" "$STAGE/scripts/"
-chmod 755 "$STAGE/scripts/preinstall" "$STAGE/scripts/postinstall"
 
 cat > "$APP/Contents/Info.plist" <<EOF
 <?xml version="1.0" encoding="UTF-8"?>
@@ -70,15 +47,18 @@ cat > "$APP/Contents/Info.plist" <<EOF
 </dict></plist>
 EOF
 
-# Optional codesigning when DEVELOPER_ID_APP / DEVELOPER_ID_INSTALLER are configured.
+cp "$BIN/ferret9-cli" "$STAGE/payload/usr/local/bin/ferret9"
+cp "$BIN/ferret9d" "$STAGE/payload/usr/local/bin/ferret9d"
+chmod 755 "$STAGE/payload/usr/local/bin/ferret9" "$STAGE/payload/usr/local/bin/ferret9d"
+
 if [[ -n "${DEVELOPER_ID_APP:-}" ]]; then
   codesign --force --options runtime --timestamp --sign "$DEVELOPER_ID_APP" --identifier com.ferret9.cli "$STAGE/payload/usr/local/bin/ferret9"
-  codesign --force --options runtime --timestamp --sign "$DEVELOPER_ID_APP" --identifier com.ferret9.service "$STAGE/payload/Library/PrivilegedHelperTools/ferret9-service"
+  codesign --force --options runtime --timestamp --sign "$DEVELOPER_ID_APP" --identifier com.ferret9.daemon "$STAGE/payload/usr/local/bin/ferret9d"
   codesign --force --options runtime --timestamp --deep --sign "$DEVELOPER_ID_APP" "$APP"
 fi
 
 OUT="${1:-/tmp/Ferret9-$VER.pkg}"
-PKG_CMD=(pkgbuild --root "$STAGE/payload" --scripts "$STAGE/scripts" --identifier com.ferret9.pkg --version "$VER" --install-location /)
+PKG_CMD=(pkgbuild --root "$STAGE/payload" --identifier com.ferret9.pkg --version "$VER" --install-location /)
 if [[ -n "${DEVELOPER_ID_INSTALLER:-}" ]]; then
   PKG_CMD+=(--sign "$DEVELOPER_ID_INSTALLER")
 fi
