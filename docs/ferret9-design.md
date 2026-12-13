@@ -1,18 +1,38 @@
-# Ferret9 UI — Design direction
+# Ferret9 v2 Architecture & Design
 
-## Brief
-本地凭据/配置纳管工具（母鼬 Ferret9）：专业、克制、像 macOS 原生「设置 + 钥匙串」类工具，而不是网页表单贴在窗口里。
+## Overview
 
-## Inspiration (ui-ux-pro-max + frontend-design)
-- **Pattern**: Master list (left, ~52%) + Inspector (right) — 先选条目，再编辑。
-- **Tone**: Developer utility — 等宽路径/命令、清晰标签、单一点亮主色。
-- **Color**: 琥珀 `#E8892A` 主操作（与 Icon 一致）；危险 `#D45D5D`；面板 `#F5F5F7` / 卡片 `#FFFFFF`；正文 `#1C1C1E`；辅助 `#6B6B70`。
-- **Type**: SF Pro（系统默认）；路径/命令 `monospacedSystemFont` 11pt；标签 11pt semibold secondary；正文 13pt。
-- **Spacing**: 8pt grid — 行间距 12pt，面板内边距 20pt，工具栏 14pt。
-- **Avoid**: 中间大面积空白、保存钮乱飞、列表挤在 1/3 宽、全窗口默认灰按钮。
+Ferret9 is structured as a modular **Swift 6** workspace with zero external dependencies:
 
-## Inspector fields (unchanged IA)
-CLI · 说明(+保存) · 原始路径(+Finder) · 测试命令(+测试) · 删除
+```
+Sources/
+├── Ferret9Core/          # Shared library (Protocol, Crypto, Providers, Broker, IPC, Audit, Guard, MCP)
+│   ├── Protocol/         # WireProtocol (length-prefixed JSON + StreamFrame), Models, Paths
+│   ├── Security/         # EncryptedVault (AES-256-GCM), KeychainSeal, Redactor, SecureFile
+│   ├── Providers/        # Built-in providers + declarative YAML ProviderRegistry + Importer
+│   ├── Execution/        # BrokerExecutor (concurrent pipe draining + timeout), ProbeEngine, Policies
+│   ├── IPC/              # LocalSocket (Unix socket), PeerIdentity + PeerTrustPolicy, BrokerRouter
+│   ├── Audit/            # Append-only daily JSONL AuditStore + ApprovalGate
+│   ├── Guard/            # Native Swift AgentGuard (10+ AI agents)
+│   ├── MCP/              # Built-in JSON-RPC 2.0 stdio MCPServer
+│   ├── Migration/        # Lossless V1Migrator (/var/db/ferret9/*.json -> vault.f9v)
+│   └── CLI/              # CLIParser
+├── Ferret9Daemon/        # `ferret9d` broker daemon (user LaunchAgent or --system LaunchDaemon)
+├── Ferret9CLI/           # `ferret9` CLI (run, list, test, audit, doctor, mcp, guard, daemon, migrate)
+└── Ferret9App/           # Native SwiftUI macOS App (Table + Inspector Drawer, Probe Sheet, Approval HUD)
+```
 
-## Toolbar
-仅「导入」为主按钮；右侧状态「已纳管 N 条」。
+## Core Design Principles
+
+1. **Secrets Never Cross IPC**:
+   - `ferret9d` owns decryption and command execution.
+   - `ferret9` CLI and `Ferret9.app` only ever receive metadata (`CredentialSummary`), redacted stdout/stderr `StreamFrame`s, and `AuditEntry` records.
+2. **Strict Separation Between Execution and Administration**:
+   - Any same-UID client (CLI / AI Agent) can list metadata, inspect audit logs, or request `run` / `test`.
+   - Privileged vault mutations — **approving pending executions**, **deleting or replacing credentials**, and **weakening an approval policy** — are strictly restricted by `PeerTrustPolicy.strictGUIOnly` to a verified `Ferret9.app` GUI process.
+3. **Concurrent Output Draining & Live Redaction**:
+   - `BrokerExecutor` drains `stdout` and `stderr` pipes concurrently so large outputs (>64KB pipe buffer) never deadlock, enforces hard timeouts, and scrubs every known secret (raw, Base64, URL-encoded) before emitting output or writing audit previews.
+4. **Hot-Reloadable Encrypted Vault**:
+   - `EncryptedVault` encrypts the entire payload with AES-256-GCM (256-bit key), writes atomically with `0600` permissions, and tracks `(mtime, size, inode)` so external migrations or updates are detected automatically without stale in-memory state.
+5. **Transparent, Explicit Probes**:
+   - `ProbeEngine.describe(_:)` returns a `ProbePlan` showing the exact read-only command, target endpoint, and whether network access is involved. `Ferret9.app` always presents this plan in `ProbeSheetView` for confirmation before calling `ProbeEngine.execute(_:)`.

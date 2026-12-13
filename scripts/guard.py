@@ -16,10 +16,14 @@ import sys
 REASON = "凭据只能走 ferret9。先跑 ferret9 list 选凭据，再用 ferret9 run <名称> -- <命令>。不要把家目录里的凭据文件交给 CLI。"
 
 PROTECTED = (
-    ".kube", ".aliyun", ".aws", ".ssh", ".cloudflare", ".tcloud",
+    ".ferret9", ".kube", ".aliyun", ".aws", ".ssh", ".cloudflare", ".tcloud",
     ".ossutilconfig", ".netrc", ".feishu", ".redis",
 )
 PROTECTED_DIRS = (".config/gh", ".config/gcloud", ".config/ferret9")
+ALLOWED_FERRET_SUBCOMMANDS = {
+    "list", "ls", "run", "doctor", "audit", "approvals", "deny", "test",
+    "version", "-v", "--version", "help", "-h", "--help",
+}
 SHELL_FILES = (".zshrc", ".bashrc", ".zprofile", ".bash_profile")
 READ_TOOLS = {
     "read", "read_file", "view", "view_file", "view_file_outline",
@@ -196,6 +200,19 @@ def protected_mentioned(segment):
     return False
 
 
+def is_allowed_ferret_invocation(rest):
+    i = 0
+    while i < len(rest):
+        tok = rest[i]
+        if tok == "--json":
+            i += 1
+            continue
+        if tok in ("--socket", "-s"):
+            return False
+        return tok in ALLOWED_FERRET_SUBCOMMANDS
+    return True
+
+
 def segment_blocked(segment):
     # Inspect any nested command substitutions `$(...)` or backticks first!
     for sub in extract_substitutions(segment):
@@ -205,8 +222,10 @@ def segment_blocked(segment):
     tokens = tokenize_segment(segment)
     head, rest = segment_head(tokens)
     if head in ("ferret9", "coffer"):
-        # Allow ferret9 / coffer itself (nested substitutions already inspected above).
-        return False
+        # Never allow reading protected vault/credential files via ferret9 arguments.
+        if protected_mentioned(segment):
+            return True
+        return not is_allowed_ferret_invocation(rest)
 
     if protected_mentioned(segment):
         return True

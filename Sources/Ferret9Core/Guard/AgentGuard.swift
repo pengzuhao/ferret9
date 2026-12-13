@@ -8,10 +8,18 @@ public enum AgentGuard {
     public static let reason = "凭据只能走 ferret9。先跑 ferret9 list 选凭据，再用 ferret9 run <名称> -- <命令>。不要直接读取家目录里的凭据文件。"
 
     private static let protectedRoots: Set<String> = [
-        ".kube", ".aliyun", ".aws", ".ssh", ".cloudflare", ".tcloud",
+        ".ferret9", ".kube", ".aliyun", ".aws", ".ssh", ".cloudflare", ".tcloud",
         ".ossutilconfig", ".netrc", ".feishu", ".redis",
     ]
     private static let protectedDirs: [String] = [".config/gh", ".config/gcloud", ".config/ferret9"]
+    /// Subcommands safe for AI agents to invoke via CLI.
+    /// Management / privilege-changing commands (`approve`, `policy`, `delete`, `replace`, `add`,
+    /// `daemon`, `guard`, `migrate-v1`, `inspect`) are blocked so an agent cannot tamper with the vault
+    /// or self-approve its own operations.
+    private static let allowedFerretSubcommands: Set<String> = [
+        "list", "ls", "run", "doctor", "audit", "approvals", "deny", "test",
+        "version", "-v", "--version", "help", "-h", "--help",
+    ]
     private static let shellFiles: Set<String> = [".zshrc", ".bashrc", ".zprofile", ".bash_profile"]
     private static let readTools: Set<String> = [
         "read", "read_file", "view", "view_file", "view_file_outline",
@@ -148,7 +156,12 @@ public enum AgentGuard {
         let tokens = tokenize(segment)
         let (head, rest) = effectiveHead(tokens)
         if head == "ferret9" || head == "coffer" {
-            return false
+            // Even when invoking ferret9, never allow mentioning protected credential files
+            // (e.g. `ferret9 run any -- cat ~/.ferret9/.master.key` or `ferret9 add ... ~/.aws/credentials`).
+            if mentionsProtectedPath(segment, tokens: tokens, home: home) {
+                return true
+            }
+            return !isAllowedFerretInvocation(rest)
         }
 
         if mentionsProtectedPath(segment, tokens: tokens, home: home) {
@@ -165,6 +178,24 @@ public enum AgentGuard {
             if brokeredBinaries.contains(base) { return true }
         }
         return false
+    }
+
+    private static func isAllowedFerretInvocation(_ rest: [String]) -> Bool {
+        var i = 0
+        while i < rest.count {
+            let tok = rest[i]
+            if tok == "--json" {
+                i += 1
+                continue
+            }
+            if tok == "--socket" || tok == "-s" {
+                // Reject custom socket redirection from AI agents.
+                return false
+            }
+            return allowedFerretSubcommands.contains(tok)
+        }
+        // Bare `ferret9` (prints usage) is harmless.
+        return true
     }
 
     private static func mentionsProtectedPath(_ segment: String, tokens: [String], home: String) -> Bool {

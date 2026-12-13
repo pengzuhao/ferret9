@@ -1,3 +1,4 @@
+import Darwin
 import Foundation
 
 public enum DaemonMode: String, Codable, Equatable, Sendable {
@@ -34,18 +35,54 @@ public enum Ferret9Paths {
     public static let systemRoot = URL(fileURLWithPath: "/var/db/ferret9", isDirectory: true)
     public static let systemSocket = "/var/run/ferret9.sock"
 
-    /// Resolves the active socket path: `FERRET9_SOCKET` env -> user socket -> system socket.
+    /// Resolves the active socket path: `FERRET9_SOCKET` env -> live user socket -> live system socket -> user socket.
+    /// Probes connectability so a stale/dead `/var/run/ferret9.sock` left over from v1 never hijacks user mode.
     public static func defaultSocketPath() -> String {
         if let env = ProcessInfo.processInfo.environment["FERRET9_SOCKET"], !env.isEmpty {
             return env
         }
+        if isSocketAccepting(userSocket) {
+            return userSocket
+        }
+        if isSocketAccepting(systemSocket) {
+            return systemSocket
+        }
         if FileManager.default.fileExists(atPath: userSocket) {
             return userSocket
         }
-        if FileManager.default.fileExists(atPath: systemSocket) {
-            return systemSocket
-        }
         return userSocket
+    }
+
+    /// Lightweight check whether a Unix domain socket currently has a live listener.
+    public static func isSocketAccepting(_ path: String) -> Bool {
+        guard FileManager.default.fileExists(atPath: path) else { return false }
+        let fd = Darwin.socket(AF_UNIX, SOCK_STREAM, 0)
+        guard fd >= 0 else { return false }
+        defer { Darwin.close(fd) }
+
+        var tv = timeval(tv_sec: 1, tv_usec: 0)
+        _ = withUnsafePointer(to: &tv) {
+            setsockopt(fd, SOL_SOCKET, SO_SNDTIMEO, $0, socklen_t(MemoryLayout<timeval>.size))
+        }
+
+        var addr = sockaddr_un()
+        addr.sun_family = sa_family_t(AF_UNIX)
+        let bytes = Array(path.utf8)
+        let maxLen = MemoryLayout.size(ofValue: addr.sun_path) - 1
+        guard bytes.count <= maxLen else { return false }
+        withUnsafeMutablePointer(to: &addr.sun_path) { ptr in
+            ptr.withMemoryRebound(to: UInt8.self, capacity: maxLen + 1) { dst in
+                for i in 0..<bytes.count { dst[i] = bytes[i] }
+                dst[bytes.count] = 0
+            }
+        }
+        let len = socklen_t(MemoryLayout<sockaddr_un>.size)
+        let rc = withUnsafePointer(to: &addr) {
+            $0.withMemoryRebound(to: sockaddr.self, capacity: 1) {
+                Darwin.connect(fd, $0, len)
+            }
+        }
+        return rc == 0
     }
 
     public static func vaultFile(in root: URL) -> URL {

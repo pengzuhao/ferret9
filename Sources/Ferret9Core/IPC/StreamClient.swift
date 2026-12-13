@@ -84,6 +84,7 @@ public final class BrokerRouter: @unchecked Sendable {
     public let registry: ProviderRegistry
     public let mode: DaemonMode
     public let socketPath: String
+    public let peerTrust: PeerTrustPolicy
 
     public init(
         vault: EncryptedVault,
@@ -91,7 +92,8 @@ public final class BrokerRouter: @unchecked Sendable {
         approvalGate: ApprovalGate = ApprovalGate(),
         registry: ProviderRegistry = .shared,
         mode: DaemonMode = .user,
-        socketPath: String = Ferret9Paths.userSocket
+        socketPath: String = Ferret9Paths.userSocket,
+        peerTrust: PeerTrustPolicy = .strictGUIOnly
     ) {
         self.vault = vault
         self.audit = audit
@@ -99,6 +101,23 @@ public final class BrokerRouter: @unchecked Sendable {
         self.registry = registry
         self.mode = mode
         self.socketPath = socketPath
+        self.peerTrust = peerTrust
+    }
+
+    private func requireTrustedGUI(peer: PeerIdentity?, credential: String, action: String) throws {
+        guard peerTrust.isTrustedGUI(peer) else {
+            audit.append(AuditEntry(
+                action: "auth-denied",
+                credential: credential,
+                command: action,
+                blocked: true,
+                status: 2,
+                peerPID: peer?.pid,
+                peerPath: peer?.executablePath,
+                outputPreview: "拒绝非 Ferret9.app 进程执行高权限管理操作"
+            ))
+            throw Ferret9Error.refused("安全拦截：\(action)仅允许在 Ferret9.app 内操作，拒绝来自 CLI 或外部进程的越权请求")
+        }
     }
 
     public func dispatch(
@@ -186,6 +205,16 @@ public final class BrokerRouter: @unchecked Sendable {
                 return Response(ok: true, message: "已添加 \(stored.name)", credentials: try vault.list())
 
             case .update(let name, let detail, let clearDetail, let kind, let rename, let approval, let tags):
+                if let newApproval = approval {
+                    let current = try vault.record(name: name)
+                    if newApproval.strictnessRank < current.approval.strictnessRank {
+                        try requireTrustedGUI(
+                            peer: peer,
+                            credential: name,
+                            action: "降低审批等级（\(current.approval.rawValue) → \(newApproval.rawValue)）"
+                        )
+                    }
+                }
                 try vault.update(
                     name: name,
                     detail: detail,
@@ -205,6 +234,7 @@ public final class BrokerRouter: @unchecked Sendable {
                 return Response(ok: true, message: "已更新 \(shown)", credentials: try vault.list())
 
             case .replaceInline(let name, let candidateName, let label, let b64, let origin):
+                try requireTrustedGUI(peer: peer, credential: name, action: "替换凭据内容")
                 guard let data = Data(base64Encoded: b64) else { throw Ferret9Error.invalid("Base64 无效") }
                 let existing = try vault.record(name: name)
                 let replacement = try selectReplacement(
@@ -225,6 +255,7 @@ public final class BrokerRouter: @unchecked Sendable {
                 return Response(ok: true, message: "已替换 \(name)", credentials: try vault.list())
 
             case .delete(let name):
+                try requireTrustedGUI(peer: peer, credential: name, action: "删除凭据")
                 try vault.delete(name: name)
                 audit.append(AuditEntry(
                     action: "delete",
@@ -277,6 +308,9 @@ public final class BrokerRouter: @unchecked Sendable {
                 return Response(ok: true, message: "待审批 \(list.count) 条", approvals: list)
 
             case .resolveApproval(let id, let approve, let reason):
+                if approve {
+                    try requireTrustedGUI(peer: peer, credential: id, action: "批准待审批操作")
+                }
                 let ok = approvalGate.resolve(id: id, approve: approve, reason: reason)
                 return Response(
                     ok: ok,
@@ -285,6 +319,9 @@ public final class BrokerRouter: @unchecked Sendable {
                 )
 
             case .migrateFromV1(let sourceDir, let overwrite, let dryRun):
+                if overwrite && !dryRun {
+                    try requireTrustedGUI(peer: peer, credential: "*", action: "覆盖导入历史凭据")
+                }
                 let expanded = (sourceDir as NSString).expandingTildeInPath
                 let report = try V1Migrator.migrate(
                     from: URL(fileURLWithPath: expanded, isDirectory: true),

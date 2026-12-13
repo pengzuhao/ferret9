@@ -39,6 +39,15 @@ public enum ApprovalPolicy: String, Codable, Equatable, CaseIterable, Sendable {
         case .always: return "每次审批"
         }
     }
+
+    /// Higher rank means stricter human-approval protection.
+    public var strictnessRank: Int {
+        switch self {
+        case .never: return 0
+        case .writes: return 1
+        case .always: return 2
+        }
+    }
 }
 
 public struct CredentialSummary: Codable, Equatable, Identifiable, Sendable {

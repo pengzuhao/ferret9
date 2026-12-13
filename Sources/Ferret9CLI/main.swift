@@ -164,6 +164,22 @@ func installUserLaunchAgent() throws {
     if boot.status != 0 {
         throw Ferret9Error.unavailable("launchctl bootstrap 失败：\(boot.combinedOutput)")
     }
+
+    // Wait up to 5s for launchd-spawned ferret9d to bind the socket and answer `.ping`.
+    var ready = false
+    for _ in 0..<50 {
+        if let pong = try? BrokerClient.call(.ping, socketPath: Ferret9Paths.userSocket, timeoutSeconds: 1), pong.ok {
+            ready = true
+            break
+        }
+        usleep(100_000)
+    }
+    if !ready {
+        let errLog = logDir.appendingPathComponent("ferret9d.err.log")
+        let tail = (try? String(contentsOf: errLog, encoding: .utf8))?.split(separator: "\n").suffix(8).joined(separator: "\n") ?? ""
+        let hint = tail.isEmpty ? "" : "\n最近错误日志：\n\(tail)"
+        throw Ferret9Error.unavailable("ferret9d 未能在 5 秒内就绪（Socket：\(Ferret9Paths.userSocket)）\(hint)")
+    }
     print("已安装并启动用户态服务 \(Ferret9Paths.agentLabel)（零 sudo，Socket：\(Ferret9Paths.userSocket)）")
 }
 

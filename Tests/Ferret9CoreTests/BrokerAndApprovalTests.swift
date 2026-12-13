@@ -5,13 +5,30 @@ import Testing
 
 @Suite("BrokerRouter, ApprovalGate & AuditStore Tests")
 struct BrokerAndApprovalTests {
-    private func makeRouter() -> (BrokerRouter, URL) {
+    private func makeRouter(peerTrust: PeerTrustPolicy? = nil) -> (BrokerRouter, URL) {
         let dir = FileManager.default.temporaryDirectory
             .appendingPathComponent("ferret9-v2-broker-\(UUID().uuidString)", isDirectory: true)
         let vault = EncryptedVault(fileURL: dir.appendingPathComponent("vault.f9v"), keyProvider: InMemoryKeyProvider())
         let audit = AuditStore(directory: dir.appendingPathComponent("audit", isDirectory: true))
-        let router = BrokerRouter(vault: vault, audit: audit, approvalGate: ApprovalGate(), registry: ProviderRegistry(customDirectory: nil))
+        let trust = peerTrust ?? .custom { peer in
+            peer?.isTrustedGUIApp(daemonTeamID: nil, verifyFileOnDisk: false) ?? false
+        }
+        let router = BrokerRouter(
+            vault: vault,
+            audit: audit,
+            approvalGate: ApprovalGate(),
+            registry: ProviderRegistry(customDirectory: nil),
+            peerTrust: trust
+        )
         return (router, dir)
+    }
+
+    private var trustedAppPeer: PeerIdentity {
+        PeerIdentity(uid: getuid(), gid: getgid(), pid: 1001, executablePath: "/Applications/Ferret9.app/Contents/MacOS/Ferret9")
+    }
+
+    private var cliPeer: PeerIdentity {
+        PeerIdentity(uid: getuid(), gid: getgid(), pid: 2002, executablePath: "/usr/local/bin/ferret9")
     }
 
     @Test("Broker CRUD, replace after rename, and audit query")
@@ -47,7 +64,7 @@ struct BrokerAndApprovalTests {
         ))
         #expect(renamed.ok)
 
-        // Replace with different filename works seamlessly after rename
+        // Replace with different filename works seamlessly after rename (via trusted Ferret9.app)
         let cf2 = "accounts:\n  - name: rotated\n    api-token: placeholder-token-0002\n"
         let replaced = router.handleUnary(.replaceInline(
             name: "prod-cf",
@@ -55,13 +72,83 @@ struct BrokerAndApprovalTests {
             label: "rotated-token.yaml",
             contentBase64: Data(cf2.utf8).base64EncodedString(),
             origin: nil
-        ))
+        ), peer: trustedAppPeer)
         #expect(replaced.ok)
-        #expect(router.handleUnary(.list).credentials.first?.detail == "测试 Cloudflare")
+        #expect(router.handleUnary(.list, peer: cliPeer).credentials.first?.detail == "测试 Cloudflare")
 
-        let auditRes = router.handleUnary(.auditList(limit: 10, credential: "prod-cf", session: nil, onlyWrites: false))
+        let auditRes = router.handleUnary(.auditList(limit: 10, credential: "prod-cf", session: nil, onlyWrites: false), peer: cliPeer)
         #expect(auditRes.ok)
         #expect(auditRes.audits.count >= 2)
+    }
+
+    @Test("Daemon peer authorization blocks CLI self-approval, deletion, replacement, and policy downgrade")
+    func peerAuthorizationBoundaries() throws {
+        let (router, dir) = makeRouter()
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let cf1 = "accounts:\n  - name: prod\n    api-token: placeholder-token-0001\n"
+        let added = router.handleUnary(.addInline(
+            name: "config-prod",
+            label: "config.yaml",
+            contentBase64: Data(cf1.utf8).base64EncodedString(),
+            origin: nil,
+            overrideName: "prod-cf",
+            overrideKind: nil,
+            overrideDetail: "生产 CF",
+            approval: .writes,
+            tags: ["prod"]
+        ), peer: trustedAppPeer)
+        #expect(added.ok)
+
+        // 1. Untrusted CLI peer cannot weaken approval policy (.writes -> .never)
+        let downgradeCLI = router.handleUnary(.update(
+            name: "prod-cf", detail: nil, clearDetail: false, kind: nil, rename: nil, approval: .never, tags: nil
+        ), peer: cliPeer)
+        #expect(!downgradeCLI.ok)
+        #expect(downgradeCLI.message.contains("Ferret9.app"))
+
+        // 2. Untrusted CLI peer CAN strengthen approval policy (.writes -> .always)
+        let upgradeCLI = router.handleUnary(.update(
+            name: "prod-cf", detail: nil, clearDetail: false, kind: nil, rename: nil, approval: .always, tags: nil
+        ), peer: cliPeer)
+        #expect(upgradeCLI.ok)
+
+        // 3. Untrusted CLI peer cannot replace or delete credentials
+        let replaceCLI = router.handleUnary(.replaceInline(
+            name: "prod-cf", candidateName: nil, label: "x.yaml",
+            contentBase64: Data(cf1.utf8).base64EncodedString(), origin: nil
+        ), peer: cliPeer)
+        #expect(!replaceCLI.ok)
+
+        let deleteCLI = router.handleUnary(.delete(name: "prod-cf"), peer: cliPeer)
+        #expect(!deleteCLI.ok)
+
+        // 4. Untrusted CLI peer cannot self-approve a pending request, but CAN deny (fail-closed)
+        let approveCLI = router.handleUnary(.resolveApproval(id: "fake-id", approve: true, reason: "self"), peer: cliPeer)
+        #expect(!approveCLI.ok)
+        #expect(approveCLI.message.contains("Ferret9.app"))
+
+        let denyCLI = router.handleUnary(.resolveApproval(id: "fake-id", approve: false, reason: "cancel"), peer: cliPeer)
+        #expect(!denyCLI.message.contains("Ferret9.app")) // reaches gate lookup instead of auth rejection
+
+        // 5. Spoofed /tmp/Ferret9.app binary is rejected
+        let spoofedPeer = PeerIdentity(uid: getuid(), gid: getgid(), pid: 3003, executablePath: "/tmp/Ferret9.app/Contents/MacOS/Ferret9")
+        #expect(!spoofedPeer.isTrustedGUIApp(daemonTeamID: nil, verifyFileOnDisk: false))
+        let deleteSpoof = router.handleUnary(.delete(name: "prod-cf"), peer: spoofedPeer)
+        #expect(!deleteSpoof.ok)
+
+        // 6. Trusted Ferret9.app can downgrade policy and delete
+        let downgradeApp = router.handleUnary(.update(
+            name: "prod-cf", detail: nil, clearDetail: false, kind: nil, rename: nil, approval: .never, tags: nil
+        ), peer: trustedAppPeer)
+        #expect(downgradeApp.ok)
+
+        let deleteApp = router.handleUnary(.delete(name: "prod-cf"), peer: trustedAppPeer)
+        #expect(deleteApp.ok)
+
+        // 7. Denied attempts were recorded in audit log
+        let audits = router.handleUnary(.auditList(limit: 20, credential: nil, session: nil, onlyWrites: false), peer: cliPeer).audits
+        #expect(audits.contains { $0.action == "auth-denied" && $0.blocked })
     }
 
     @Test("ApprovalGate blocks until approved or denied, and handles timeout")

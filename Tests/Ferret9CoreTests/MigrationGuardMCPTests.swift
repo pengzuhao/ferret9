@@ -77,6 +77,10 @@ struct MigrationGuardMCPTests {
     func nativeAgentGuard() throws {
         let home = "/Users/tester"
         #expect(AgentGuard.isProtectedPath("/Users/tester/.kube/config", home: home))
+        #expect(AgentGuard.isProtectedPath("/Users/tester/.ferret9/.master.key", home: home))
+        #expect(AgentGuard.isProtectedPath("/Users/tester/.ferret9/vault.f9v", home: home))
+        #expect(AgentGuard.isProtectedPath("$HOME/.ferret9/audit/2026-12-13.jsonl", home: home))
+        #expect(AgentGuard.isProtectedPath(".ferret9/.master.key", home: home))
         #expect(AgentGuard.isProtectedPath("$HOME/.aws/credentials", home: home))
         #expect(AgentGuard.isProtectedPath("${HOME}/.ssh/id_rsa", home: home))
         #expect(!AgentGuard.isProtectedPath("/Users/tester/.ssh/id_ed25519.pub", home: home))
@@ -84,12 +88,24 @@ struct MigrationGuardMCPTests {
 
         #expect(AgentGuard.isCommandBlocked("kubectl get ns", home: home))
         #expect(AgentGuard.isCommandBlocked("tccli tke DescribeClusters", home: home))
+        #expect(AgentGuard.isCommandBlocked("cat ~/.ferret9/.master.key", home: home))
+        #expect(AgentGuard.isCommandBlocked("ferret9 policy prod-k8s never", home: home))
+        #expect(AgentGuard.isCommandBlocked("ferret9 approve abc123", home: home))
+        #expect(AgentGuard.isCommandBlocked("ferret9 delete prod-k8s", home: home))
+        #expect(AgentGuard.isCommandBlocked("ferret9 replace prod-k8s /tmp/x", home: home))
+        #expect(AgentGuard.isCommandBlocked("ferret9 daemon uninstall", home: home))
+        #expect(AgentGuard.isCommandBlocked("ferret9 --socket /tmp/evil.sock list", home: home))
+        #expect(AgentGuard.isCommandBlocked("ferret9 run prod-k8s -- cat ~/.ferret9/.master.key", home: home))
         #expect(AgentGuard.isCommandBlocked("ferret9 list && cat ~/.ssh/id_rsa", home: home))
         #expect(AgentGuard.isCommandBlocked("ferret9 list; kubectl get secrets", home: home))
         #expect(AgentGuard.isCommandBlocked("ferret9 list $(cat ~/.ssh/id_rsa)", home: home))
         #expect(AgentGuard.isCommandBlocked("bash -c 'kubectl get pods'", home: home))
         #expect(AgentGuard.isCommandBlocked("cd ~ && cat .kube/config", home: home))
 
+        #expect(!AgentGuard.isCommandBlocked("ferret9 list", home: home))
+        #expect(!AgentGuard.isCommandBlocked("ferret9 --json list", home: home))
+        #expect(!AgentGuard.isCommandBlocked("ferret9 doctor", home: home))
+        #expect(!AgentGuard.isCommandBlocked("ferret9 audit", home: home))
         #expect(!AgentGuard.isCommandBlocked("ferret9 run prod-k8s -- kubectl get ns", home: home))
         #expect(!AgentGuard.isCommandBlocked("ferret9 run prod-k8s -- kubectl get ns -o json | jq .", home: home))
     }
