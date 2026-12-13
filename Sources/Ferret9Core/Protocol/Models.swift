@@ -286,6 +286,82 @@ public struct DaemonStatus: Codable, Equatable, Sendable {
     }
 }
 
+public enum ProbeMode: String, Codable, Equatable, Sendable {
+    case remoteReadOnly
+    case localOnly
+    case fieldCheckOnly
+
+    public var badgeTitle: String {
+        switch self {
+        case .remoteReadOnly: return "远端只读请求"
+        case .localOnly: return "仅本地校验"
+        case .fieldCheckOnly: return "仅字段完整性校验"
+        }
+    }
+}
+
+public struct ProbePlan: Codable, Equatable, Sendable {
+    public var credential: String
+    public var kind: String
+    public var mode: ProbeMode
+    public var target: String
+    public var commandDisplay: String
+    public var summary: String
+    public var supported: Bool
+
+    public init(
+        credential: String,
+        kind: String,
+        mode: ProbeMode,
+        target: String,
+        commandDisplay: String,
+        summary: String,
+        supported: Bool = true
+    ) {
+        self.credential = credential
+        self.kind = kind
+        self.mode = mode
+        self.target = target
+        self.commandDisplay = commandDisplay
+        self.summary = summary
+        self.supported = supported
+    }
+}
+
+public struct ProbeResult: Codable, Equatable, Sendable {
+    public var ok: Bool
+    public var mode: ProbeMode
+    public var commandDisplay: String
+    public var summary: String
+    public var output: String
+    public var exitCode: Int32
+    public var durationMs: Int
+    public var timestamp: String
+    public var blocked: Bool
+
+    public init(
+        ok: Bool,
+        mode: ProbeMode,
+        commandDisplay: String,
+        summary: String,
+        output: String,
+        exitCode: Int32,
+        durationMs: Int,
+        timestamp: String = Fingerprint.stamp(),
+        blocked: Bool = false
+    ) {
+        self.ok = ok
+        self.mode = mode
+        self.commandDisplay = commandDisplay
+        self.summary = summary
+        self.output = output
+        self.exitCode = exitCode
+        self.durationMs = durationMs
+        self.timestamp = timestamp
+        self.blocked = blocked
+    }
+}
+
 public enum Fingerprint {
     public static func make(_ material: String) -> String {
         CryptoHash.sha256Prefix8(material)

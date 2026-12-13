@@ -1,4 +1,5 @@
 import CryptoKit
+import Darwin
 import Foundation
 
 /// AES-256-GCM authenticated encrypted vault stored as a single atomic 0600 file (`vault.f9v`).
@@ -16,6 +17,7 @@ public final class EncryptedVault: @unchecked Sendable {
     private var cachedKey: SymmetricKey?
     private var records: [String: StoredCredential] = [:]
     private var loaded = false
+    private var loadedFileSignature: (mtime: TimeInterval, size: UInt64, inode: UInt64)?
 
     private struct VaultEnvelope: Codable {
         var schemaVersion: Int
@@ -183,10 +185,24 @@ public final class EncryptedVault: @unchecked Sendable {
         return key
     }
 
+    private func currentFileSignature() -> (mtime: TimeInterval, size: UInt64, inode: UInt64)? {
+        var st = stat()
+        guard stat(fileURL.path, &st) == 0 else { return nil }
+        let mtime = Double(st.st_mtimespec.tv_sec) + Double(st.st_mtimespec.tv_nsec) / 1_000_000_000.0
+        return (mtime, UInt64(st.st_size), UInt64(st.st_ino))
+    }
+
     private func ensureLoadedLocked() throws {
-        guard !loaded else { return }
-        if !FileManager.default.fileExists(atPath: fileURL.path) {
+        let diskSig = currentFileSignature()
+        if loaded {
+            let same = (diskSig?.mtime == loadedFileSignature?.mtime)
+                && (diskSig?.size == loadedFileSignature?.size)
+                && (diskSig?.inode == loadedFileSignature?.inode)
+            if same { return }
+        }
+        guard diskSig != nil else {
             records = [:]
+            loadedFileSignature = nil
             loaded = true
             return
         }
@@ -200,6 +216,7 @@ public final class EncryptedVault: @unchecked Sendable {
             let plaintext = try AES.GCM.open(sealed, using: key)
             let envelope = try decoder.decode(VaultEnvelope.self, from: plaintext)
             records = Dictionary(uniqueKeysWithValues: envelope.credentials.map { ($0.name, $0) })
+            loadedFileSignature = currentFileSignature()
             loaded = true
         } catch {
             throw Ferret9Error.crypto("Vault 解密失败：\(error.localizedDescription)")
@@ -221,5 +238,6 @@ public final class EncryptedVault: @unchecked Sendable {
         var out = Self.magic
         out.append(combined)
         try SecureFile.writePrivateAtomic(out, to: fileURL)
+        loadedFileSignature = currentFileSignature()
     }
 }

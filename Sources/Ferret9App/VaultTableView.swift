@@ -150,9 +150,9 @@ struct VaultTableView: View {
 
     private var tableHeader: some View {
         HStack(spacing: 12) {
-            Text("凭据名称")
+            sortableHeader("凭据名称", field: .name)
                 .frame(minWidth: 200, maxWidth: 280, alignment: .leading)
-            Text("类型")
+            sortableHeader("类型", field: .kind)
                 .frame(width: 112, alignment: .leading)
             Text("说明")
                 .frame(maxWidth: .infinity, alignment: .leading)
@@ -166,6 +166,27 @@ struct VaultTableView: View {
         .padding(.horizontal, 16)
         .padding(.vertical, 8)
         .background(Color(nsColor: .controlBackgroundColor).opacity(0.75))
+    }
+
+    private func sortableHeader(_ title: String, field: CredentialSortField) -> some View {
+        let isActive = state.sortField == field
+        let icon = isActive
+            ? (state.sortAscending ? "chevron.up" : "chevron.down")
+            : "chevron.up.chevron.down"
+        return Button {
+            state.toggleSort(field)
+        } label: {
+            HStack(spacing: 4) {
+                Text(title)
+                Image(systemName: icon)
+                    .font(.system(size: 9, weight: .semibold))
+                    .foregroundStyle(isActive ? Color.accentColor : Color.secondary.opacity(0.6))
+            }
+            .foregroundStyle(isActive ? .primary : .secondary)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .help("点击按「\(title)」升降序排列")
     }
 
     private func credentialRow(_ cred: CredentialSummary) -> some View {
@@ -197,13 +218,11 @@ struct VaultTableView: View {
                 .buttonStyle(.link)
                 .font(.system(size: 12))
 
-                Button("测试") {
-                    state.testCredential(name: cred.name)
+                Button(cred.kind == "redis" || cred.kind == "ossutil" ? "校验" : "测试") {
+                    state.openProbeSheet(for: cred)
                 }
                 .buttonStyle(.link)
                 .font(.system(size: 12))
-                .foregroundStyle(.secondary)
-                .disabled(state.isBusy)
             }
             .frame(width: 92, alignment: .trailing)
         }

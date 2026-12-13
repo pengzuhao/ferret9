@@ -40,10 +40,10 @@ sudo ln -sfn ferret9 /usr/local/bin/coffer
 sudo rm -rf /Applications/Ferret9.app
 sudo cp -R "$STAGE/Ferret9.app" /Applications/Ferret9.app
 
-echo "==> 4/5 安装并启动零 sudo 用户态服务 ferret9d（由 ferret9d 独占持有 Keychain 主密钥）"
+echo "==> 4/5 安装并启动零 sudo 用户态服务 ferret9d"
 /usr/local/bin/ferret9 daemon install
 for _ in $(seq 1 20); do
-  [[ -S "$HOME/.ferret9/ferret9d.sock" ]] && break
+  /usr/local/bin/ferret9 doctor >/dev/null 2>&1 && break
   sleep 0.25
 done
 

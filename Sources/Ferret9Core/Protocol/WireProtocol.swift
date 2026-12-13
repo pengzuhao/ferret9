@@ -35,6 +35,7 @@ public enum Request: Codable, Equatable, Sendable {
         origin: String?
     )
     case delete(name: String)
+    case probePlan(name: String)
     case test(name: String)
     case exec(ExecRequest)
     case auditList(limit: Int, credential: String?, session: String?, onlyWrites: Bool?)
@@ -86,6 +87,8 @@ public struct Response: Codable, Equatable, Sendable {
     public var audits: [AuditEntry]
     public var approvals: [PendingApproval]
     public var migration: MigrationReport?
+    public var probePlan: ProbePlan?
+    public var probeResult: ProbeResult?
 
     public init(
         ok: Bool,
@@ -97,7 +100,9 @@ public struct Response: Codable, Equatable, Sendable {
         inspect: InspectReport? = nil,
         audits: [AuditEntry] = [],
         approvals: [PendingApproval] = [],
-        migration: MigrationReport? = nil
+        migration: MigrationReport? = nil,
+        probePlan: ProbePlan? = nil,
+        probeResult: ProbeResult? = nil
     ) {
         self.ok = ok
         self.message = message
@@ -109,6 +114,8 @@ public struct Response: Codable, Equatable, Sendable {
         self.audits = audits
         self.approvals = approvals
         self.migration = migration
+        self.probePlan = probePlan
+        self.probeResult = probeResult
     }
 }
 

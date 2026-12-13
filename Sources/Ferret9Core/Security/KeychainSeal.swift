@@ -26,30 +26,55 @@ public struct KeychainMasterKeyProvider: MasterKeyProvider {
     }
 
     public func loadOrCreateKey() throws -> SymmetricKey {
-        if let existing = loadFromKeychain() {
-            return SymmetricKey(data: existing)
-        }
+        // 1. Prefer isolated 0600 keyfile if already provisioned (immune to ad-hoc CDHash changes across local rebuilds).
         if let fallbackKeyFile, let data = try? Data(contentsOf: fallbackKeyFile), data.count == 32 {
             return SymmetricKey(data: data)
         }
 
-        // Guard: if a vault file already exists alongside fallbackKeyFile, never silently mint a mismatched key!
+        // 2. Try macOS Keychain (works seamlessly for Team-ID-signed builds and same-CDHash binaries).
+        if let existing = loadFromKeychain() {
+            // For unsigned/ad-hoc local builds, mirror into 0600 fallbackKeyFile so future rebuilds won't lose access.
+            if !Self.hasStableTeamSignature(), let fallbackKeyFile {
+                try? SecureFile.writePrivateAtomic(existing, to: fallbackKeyFile)
+            }
+            return SymmetricKey(data: existing)
+        }
+
+        // 3. Guard: if an encrypted vault already exists on disk, NEVER silently mint a mismatched key!
         if let fallbackKeyFile {
             let vaultURL = fallbackKeyFile.deletingLastPathComponent().appendingPathComponent("vault.f9v")
             if FileManager.default.fileExists(atPath: vaultURL.path) {
-                throw Ferret9Error.crypto("已有加密库存在，但无法从钥匙串读取主密钥（请检查钥匙串访问授权）")
+                throw Ferret9Error.crypto("已有加密库存在，但无法读取主密钥（重编译未签名二进制会导致 macOS 钥匙串拒绝后台访问；请按恢复指南导出主密钥或从 /var/db/ferret9 重新迁移）")
             }
         }
 
         let newKeyData = SecureFile.randomBytes(count: 32)
-        if saveToKeychain(newKeyData) {
+        // Only store exclusively in Keychain when binary has a stable Apple Developer Team ID;
+        // otherwise store in 0600 fallbackKeyFile so local/Homebrew upgrades survive CDHash changes.
+        if Self.hasStableTeamSignature(), saveToKeychain(newKeyData) {
             return SymmetricKey(data: newKeyData)
         }
         if let fallbackKeyFile {
             try SecureFile.writePrivateAtomic(newKeyData, to: fallbackKeyFile)
             return SymmetricKey(data: newKeyData)
         }
-        throw Ferret9Error.crypto("无法在 macOS 钥匙串中保存主密钥")
+        if saveToKeychain(newKeyData) {
+            return SymmetricKey(data: newKeyData)
+        }
+        throw Ferret9Error.crypto("无法保存加密库主密钥")
+    }
+
+    public static func hasStableTeamSignature() -> Bool {
+        var code: SecCode?
+        guard SecCodeCopySelf([], &code) == errSecSuccess, let code else { return false }
+        var staticCode: SecStaticCode?
+        guard SecCodeCopyStaticCode(code, [], &staticCode) == errSecSuccess, let staticCode else { return false }
+        var infoCF: CFDictionary?
+        guard SecCodeCopySigningInformation(staticCode, SecCSFlags(rawValue: kSecCSSigningInformation), &infoCF) == errSecSuccess,
+              let info = infoCF as? [String: Any],
+              let team = info[kSecCodeInfoTeamIdentifier as String] as? String,
+              !team.isEmpty else { return false }
+        return true
     }
 
     private func loadFromKeychain() -> Data? {

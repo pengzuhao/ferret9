@@ -96,4 +96,47 @@ struct ProviderAndImporterTests {
         #expect(timed.timedOut)
         #expect(timed.status == 124)
     }
+
+    @Test("ProbeEngine.describe exposes transparent read-only plans and local field checks never touch network")
+    func probePlanAndSafeLocalChecks() {
+        let kube = StoredCredential(
+            name: "prod-ack",
+            kind: "kubeconfig",
+            fields: ["document": "apiVersion: v1\nclusters:\n- cluster:\n    server: https://k8s.example.local:6443\n"],
+            secrets: []
+        )
+        let kubePlan = ProbeEngine.describe(kube)
+        #expect(kubePlan.mode == .remoteReadOnly)
+        #expect(kubePlan.target == "https://k8s.example.local:6443")
+        #expect(kubePlan.commandDisplay.contains("/version"))
+
+        let aliPlan = ProbeEngine.describe(StoredCredential(name: "a", kind: "aliyun", fields: ["region": "cn-shanghai"], secrets: []))
+        #expect(aliPlan.mode == .remoteReadOnly && aliPlan.target == "ecs.cn-shanghai.aliyuncs.com")
+
+        let awsPlan = ProbeEngine.describe(StoredCredential(name: "w", kind: "aws", fields: [:], secrets: []))
+        #expect(awsPlan.mode == .remoteReadOnly && awsPlan.commandDisplay.contains("get-caller-identity"))
+
+        let cfPlan = ProbeEngine.describe(StoredCredential(name: "c", kind: "cloudflare", fields: [:], secrets: []))
+        #expect(cfPlan.mode == .remoteReadOnly && cfPlan.target == "api.cloudflare.com")
+
+        let ghPlan = ProbeEngine.describe(StoredCredential(name: "g", kind: "github", fields: [:], secrets: []))
+        #expect(ghPlan.mode == .remoteReadOnly && ghPlan.target == "api.github.com")
+
+        let tcPlan = ProbeEngine.describe(StoredCredential(name: "t", kind: "tcloud", fields: [:], secrets: []))
+        #expect(tcPlan.mode == .remoteReadOnly && tcPlan.commandDisplay.contains("GetCallerIdentity"))
+
+        let fsPlan = ProbeEngine.describe(StoredCredential(name: "f", kind: "feishu", fields: [:], secrets: []))
+        #expect(fsPlan.mode == .remoteReadOnly && fsPlan.target == "open.feishu.cn")
+
+        let keyPlan = ProbeEngine.describe(StoredCredential(name: "k", kind: "private-key", fields: [:], secrets: []))
+        #expect(keyPlan.mode == .localOnly && keyPlan.commandDisplay.contains("ssh-keygen"))
+
+        let redis = StoredCredential(name: "r", kind: "redis", fields: ["instance": "dev", "host": "r.local", "password": "secret-pass-001"], secrets: ["secret-pass-001"])
+        let redisRes = ProbeEngine.execute(redis, allSecrets: ["secret-pass-001"])
+        #expect(redisRes.ok && redisRes.mode == .fieldCheckOnly && !redisRes.output.contains("secret-pass-001"))
+
+        let oss = StoredCredential(name: "o", kind: "ossutil", fields: ["access_key_id": "EXAMPLE_OSS_AKID_01", "access_key_secret": "oss-secret-001"], secrets: ["oss-secret-001"])
+        let ossRes = ProbeEngine.execute(oss, allSecrets: ["oss-secret-001"])
+        #expect(ossRes.ok && ossRes.mode == .fieldCheckOnly && !ossRes.output.contains("oss-secret-001"))
+    }
 }

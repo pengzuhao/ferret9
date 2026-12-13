@@ -24,6 +24,10 @@ struct MainContentView: View {
             ImportSheetView()
                 .environmentObject(state)
         }
+        .sheet(item: $state.probeSheetCredential) { cred in
+            ProbeSheetView(credential: cred)
+                .environmentObject(state)
+        }
         .onAppear {
             state.reloadAll()
         }

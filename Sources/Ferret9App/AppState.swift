@@ -9,6 +9,11 @@ enum AppTab: String, CaseIterable, Identifiable {
     var id: String { rawValue }
 }
 
+enum CredentialSortField: String, Equatable {
+    case name
+    case kind
+}
+
 enum SidebarSelection: Hashable {
     case candidate(String)
     case credential(String)
@@ -41,6 +46,8 @@ final class AppState: ObservableObject {
     @Published var isDrawerOpen: Bool = true
     @Published var searchText: String = ""
     @Published var kindFilter: String = "all" // "all" | "protected" | specific kind
+    @Published var sortField: CredentialSortField = .kind
+    @Published var sortAscending: Bool = true
     @Published var auditWritesOnly: Bool = false
     @Published var auditSearchText: String = ""
 
@@ -48,6 +55,13 @@ final class AppState: ObservableObject {
     @Published var statusMessage: String = ""
     @Published var showImportSheet: Bool = false
     @Published var requireBiometricForApprovals: Bool = true
+
+    @Published var probeSheetCredential: CredentialSummary?
+    @Published var activeProbePlan: ProbePlan?
+    @Published var activeProbeResult: ProbeResult?
+    @Published var isProbing: Bool = false
+    @Published var probeError: String = ""
+    @Published var lastProbeByCredential: [String: ProbeResult] = [:]
 
     var activeImport: ActiveImportSession?
     private var pollTask: Task<Void, Never>?
@@ -70,7 +84,7 @@ final class AppState: ObservableObject {
 
     var filteredCredentials: [CredentialSummary] {
         let q = searchText.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-        return credentials.filter { item in
+        let matched = credentials.filter { item in
             let kindOK: Bool
             if kindFilter == "all" {
                 kindOK = true
@@ -85,6 +99,30 @@ final class AppState: ObservableObject {
                 || item.detail.lowercased().contains(q)
                 || item.fingerprint.lowercased().contains(q)
             return kindOK && queryOK
+        }
+        return matched.sorted { lhs, rhs in
+            switch sortField {
+            case .name:
+                let cmp = lhs.name.localizedStandardCompare(rhs.name)
+                return sortAscending ? (cmp == .orderedAscending) : (cmp == .orderedDescending)
+            case .kind:
+                let lKind = ProviderStyle.forKind(lhs.kind).label
+                let rKind = ProviderStyle.forKind(rhs.kind).label
+                let cmp = lKind.localizedStandardCompare(rKind)
+                if cmp != .orderedSame {
+                    return sortAscending ? (cmp == .orderedAscending) : (cmp == .orderedDescending)
+                }
+                return lhs.name.localizedStandardCompare(rhs.name) == .orderedAscending
+            }
+        }
+    }
+
+    func toggleSort(_ field: CredentialSortField) {
+        if sortField == field {
+            sortAscending.toggle()
+        } else {
+            sortField = field
+            sortAscending = true
         }
     }
 
@@ -317,11 +355,61 @@ final class AppState: ObservableObject {
         }
     }
 
-    func testCredential(name: String) {
-        runAction {
-            self.statusMessage = "正在探测 \(name)…"
-            let res = try await BrokerClient.callAsync(.test(name: name))
-            self.statusMessage = res.message
+    func openProbeSheet(for credential: CredentialSummary) {
+        probeSheetCredential = credential
+        activeProbePlan = nil
+        activeProbeResult = lastProbeByCredential[credential.name]
+        probeError = ""
+        isProbing = false
+
+        Task { @MainActor in
+            do {
+                let res = try await BrokerClient.callAsync(.probePlan(name: credential.name), timeoutSeconds: 5)
+                if res.ok, let plan = res.probePlan {
+                    self.activeProbePlan = plan
+                } else {
+                    self.probeError = res.message
+                }
+            } catch {
+                self.probeError = (error as? Ferret9Error)?.errorDescription ?? error.localizedDescription
+            }
+        }
+    }
+
+    func closeProbeSheet() {
+        probeSheetCredential = nil
+        activeProbePlan = nil
+        activeProbeResult = nil
+        probeError = ""
+        isProbing = false
+    }
+
+    func confirmAndRunProbe() {
+        guard let cred = probeSheetCredential, !isProbing else { return }
+        isProbing = true
+        probeError = ""
+        activeProbeResult = nil
+
+        Task { @MainActor in
+            do {
+                if cred.approval == .always && self.requireBiometricForApprovals {
+                    try await BiometricAuth.authenticate(reason: "验证身份以执行只读探测：\(cred.name)")
+                }
+                let res = try await BrokerClient.callAsync(.test(name: cred.name), timeoutSeconds: 30)
+                if let result = res.probeResult {
+                    self.activeProbeResult = result
+                    self.lastProbeByCredential[cred.name] = result
+                    self.statusMessage = "\(cred.name)：\(result.summary)（\(result.durationMs)ms）"
+                } else {
+                    self.probeError = res.message
+                }
+                if let audRes = try? await BrokerClient.callAsync(.auditList(limit: 200, credential: nil, session: nil, onlyWrites: false)), audRes.ok {
+                    self.audits = audRes.audits
+                }
+            } catch {
+                self.probeError = (error as? Ferret9Error)?.errorDescription ?? error.localizedDescription
+            }
+            self.isProbing = false
         }
     }
 

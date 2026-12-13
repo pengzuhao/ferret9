@@ -252,17 +252,37 @@ private struct CredentialDrawerContent: View {
                             .controlSize(.small)
 
                             Button {
-                                state.testCredential(name: credential.name)
+                                state.openProbeSheet(for: credential)
                             } label: {
-                                Label("测试连通", systemImage: "bolt.horizontal")
+                                Label(credential.kind == "redis" || credential.kind == "ossutil" ? "校验字段" : "测试连通…", systemImage: "bolt.horizontal")
                             }
                             .buttonStyle(.bordered)
                             .controlSize(.small)
-                            .disabled(state.isBusy)
 
                             Spacer()
                         }
                         .padding(.top, 2)
+
+                        if let last = state.lastProbeByCredential[credential.name] {
+                            Button {
+                                state.openProbeSheet(for: credential)
+                            } label: {
+                                HStack(spacing: 6) {
+                                    Image(systemName: last.ok ? "checkmark.circle.fill" : "xmark.circle.fill")
+                                        .foregroundStyle(last.ok ? .green : .red)
+                                    Text("\(last.summary) · \(last.durationMs)ms")
+                                        .lineLimit(1)
+                                    Spacer()
+                                    Text("查看")
+                                        .foregroundStyle(.secondary)
+                                }
+                                .font(.caption)
+                                .padding(.horizontal, 9)
+                                .padding(.vertical, 5)
+                                .background((last.ok ? Color.green : Color.red).opacity(0.09), in: RoundedRectangle(cornerRadius: 7))
+                            }
+                            .buttonStyle(.plain)
+                        }
                     }
 
                     // Card 1: Apple System Settings borderless inline fields

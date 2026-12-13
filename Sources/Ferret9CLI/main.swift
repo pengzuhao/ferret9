@@ -69,6 +69,13 @@ func printResponse(_ res: Response, json: Bool) {
     for p in res.approvals {
         print("\(p.id)\t\(p.credential)\t\(p.kind)\t\(p.command)\t(expires \(p.expiresAt))")
     }
+    if let pr = res.probeResult {
+        print("命令\t\(pr.commandDisplay)")
+        print("耗时\t\(pr.durationMs)ms")
+        if !pr.output.isEmpty {
+            print(pr.output)
+        }
+    }
 }
 
 func runDoctor(socketPath: String) -> Int32 {
@@ -152,6 +159,7 @@ func installUserLaunchAgent() throws {
     try Data(plist.utf8).write(to: plistURL, options: [.atomic])
     let uid = getuid()
     _ = try? BrokerExecutor.runProcess(binary: "/bin/launchctl", arguments: ["bootout", "gui/\(uid)/\(Ferret9Paths.agentLabel)"], cwd: nil, env: [:], timeoutSeconds: 10)
+    _ = Darwin.unlink(Ferret9Paths.userSocket)
     let boot = try BrokerExecutor.runProcess(binary: "/bin/launchctl", arguments: ["bootstrap", "gui/\(uid)", plistURL.path], cwd: nil, env: [:], timeoutSeconds: 10)
     if boot.status != 0 {
         throw Ferret9Error.unavailable("launchctl bootstrap 失败：\(boot.combinedOutput)")

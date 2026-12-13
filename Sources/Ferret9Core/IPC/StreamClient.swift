@@ -234,14 +234,34 @@ public final class BrokerRouter: @unchecked Sendable {
                 ))
                 return Response(ok: true, message: "已删除 \(name)", credentials: try vault.list())
 
+            case .probePlan(let name):
+                let item = try vault.record(name: name)
+                let plan = ProbeEngine.describe(item)
+                return Response(ok: true, message: plan.summary, probePlan: plan)
+
             case .test(let name):
                 let item = try vault.record(name: name)
-                let result = ProbeEngine.run(item, registry: registry)
-                let secrets = (try? vault.allSecrets()) ?? item.secrets
-                if Redactor.containsSecret(result, secrets: secrets) {
-                    return Response(ok: false, message: "输出已拦截")
-                }
-                return Response(ok: true, message: result)
+                let allSecrets = (try? vault.allSecrets()) ?? item.secrets
+                let result = ProbeEngine.execute(item, allSecrets: allSecrets)
+                audit.append(
+                    AuditEntry(
+                        action: "probe",
+                        credential: item.name,
+                        kind: item.kind,
+                        command: result.commandDisplay,
+                        reviewed: true,
+                        writeOperation: false,
+                        approvedByHuman: true,
+                        blocked: result.blocked,
+                        status: result.exitCode,
+                        durationMs: result.durationMs,
+                        peerPID: peer?.pid,
+                        peerPath: peer?.executablePath,
+                        outputPreview: result.output.isEmpty ? result.summary : result.output
+                    ),
+                    secrets: allSecrets
+                )
+                return Response(ok: result.ok, message: result.summary, probeResult: result)
 
             case .auditList(let limit, let credential, let session, let onlyWrites):
                 let entries = audit.query(
