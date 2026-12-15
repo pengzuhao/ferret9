@@ -1,9 +1,12 @@
 flowchart LR
-    App["菜单栏 App"] --> Sock["/var/run/ferret9.sock"]
-    CLI["命令行 ferret9"] --> Sock
-    Sock --> Svc["ferret9-service<br/>以 _ferret9 运行"]
-    Svc --> Store["/var/db/ferret9<br/>名称、类型、说明"]
-    CLI --> Home["家目录源文件<br/>只在 run 时读"]
-    CLI --> Tmp["临时文件 0600<br/>跑完就删"]
-    Tmp --> Tool["kubectl、aliyun、aws<br/>curl、ssh、gh"]
-    CLI --> Audit["~/.ferret9/audit<br/>一天一个 jsonl"]
+    Agent["AI Agent / Shell"] --> Guard["AgentGuard (~3 ms native Swift hook)"]
+    Guard --> CLI["ferret9 CLI / MCP"]
+    App["Ferret9.app (Touch ID, Onboarding, Catalog 60)"] <--> Sock["~/.ferret9/ferret9d.sock"]
+    CLI <--> Sock
+    Sock --> Daemon["ferret9d LaunchAgent"]
+    Keychain["macOS Keychain"] -.-> Vault["EncryptedVault (AES-256-GCM)"]
+    Vault --> Daemon
+    Daemon --> Exec["BrokerExecutor + Redactor (0600 Temp File / Scoped Env)"]
+    Exec --> Native["15 Native CLIs (kubectl, aws, aliyun, tccli, psql, glab, docker...)"]
+    Exec --> Presets["45 Presets + Custom YAML (curl / Env Tokens)"]
+    Daemon --> Audit["~/.ferret9/audit/YYYY-MM-DD.jsonl"]
