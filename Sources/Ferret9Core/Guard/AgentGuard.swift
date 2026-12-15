@@ -110,20 +110,18 @@ public enum AgentGuard {
             ?? (toolCall?["args"] as? [String: Any])
             ?? [:]
 
-        let path = (obj["file_path"] as? String)
-            ?? (obj["filePath"] as? String)
-            ?? (obj["AbsolutePath"] as? String)
-            ?? (inner["file_path"] as? String)
-            ?? (inner["path"] as? String)
-            ?? (inner["Path"] as? String)
-            ?? (inner["TargetFile"] as? String)
-            ?? (inner["AbsolutePath"] as? String)
-            ?? (inner["SearchPath"] as? String)
+        func firstString(in dict: [String: Any], keys: [String]) -> String? {
+            for k in keys {
+                if let v = dict[k] as? String { return v }
+            }
+            return nil
+        }
 
-        let command = (obj["command"] as? String)
-            ?? (obj["CommandLine"] as? String)
-            ?? (inner["command"] as? String)
-            ?? (inner["CommandLine"] as? String)
+        let path = firstString(in: obj, keys: ["file_path", "filePath", "AbsolutePath"])
+            ?? firstString(in: inner, keys: ["file_path", "path", "Path", "TargetFile", "AbsolutePath", "SearchPath"])
+
+        let command = firstString(in: obj, keys: ["command", "CommandLine"])
+            ?? firstString(in: inner, keys: ["command", "CommandLine"])
 
         if readTools.contains(tool) || (path != nil && command == nil) {
             return path.map { isProtectedPath($0, home: home) } ?? false
