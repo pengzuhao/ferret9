@@ -6,72 +6,23 @@ Ferret9 is a pure-Swift 6 zero-leak credential broker and human approval firewal
 
 ## 1. System Architecture Diagram
 
-```mermaid
-flowchart TD
-    subgraph CLIENT["Client & Untrusted Execution Plane"]
-        AI["AI Agent (Cursor, Claude Code, Codex, Antigravity, ...)"]
-        GUARD["AgentGuard (~3 ms native Swift hook)"]
-        CLI["ferret9 CLI / ferret9 mcp"]
-        AI -->|Tool Call| GUARD
-        GUARD -->|Allows list, run, test, audit| CLI
-    end
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="diagrams/architecture-en-dark.png">
+  <source media="(prefers-color-scheme: light)" srcset="diagrams/architecture-en-light.png">
+  <img alt="Ferret9 v2.0 System Architecture" src="diagrams/architecture-en-light.png">
+</picture>
 
-    subgraph IPC["Local Trust Boundary (~/.ferret9/ferret9d.sock)"]
-        PEER["PeerIdentity + PeerTrustPolicy (UID & process check)"]
-    end
-
-    subgraph DAEMON["ferret9d User LaunchAgent (com.ferret9.agent)"]
-        RPC["Unix Domain Socket Server"]
-        REG["ProviderRegistry (15 Native CLI + Custom YAML + 45 Presets)"]
-        EXEC["BrokerExecutor (Policy, Write Detection, Process Sandbox)"]
-        GATE["ApprovalGate (Timeout & Pending Queue)"]
-        VAULT["EncryptedVault (AES-256-GCM)"]
-        KEYCHAIN["macOS Keychain (KeychainSeal Master Key)"]
-        REDACT["Redactor (Output Leak Gate + Audit Masking)"]
-        AUDIT["AuditStore (~/.ferret9/audit/YYYY-MM-DD.jsonl)"]
-
-        RPC --> EXEC
-        REG --> EXEC
-        VAULT --> EXEC
-        KEYCHAIN -.->|Unseals Master Key| VAULT
-        EXEC --> GATE
-        EXEC --> REDACT
-        REDACT --> AUDIT
-    end
-
-    subgraph GUI["Human Management Plane (Ferret9.app)"]
-        UI_VAULT["VaultTable & Inspector (CRUD, Policy Edit)"]
-        UI_CAT["CatalogView (60 Services, Formats & Templates)"]
-        UI_ONBOARD["OnboardingWizardView (Transparent Opt-in Scan)"]
-        UI_APPROVE["ApprovalBannerView (Touch ID / Human Click)"]
-        UI_GUARD["SettingsView (11-Agent Hook Installer, EN / ZH)"]
-        SCANNER["LocalCredentialScanner (18 Standard Paths, Read-Only)"]
-
-        UI_ONBOARD --> SCANNER
-    end
-
-    CLI <-->|NDJSON / Length-Prefixed Frames| PEER
-    PEER <--> RPC
-    GATE <-->|Poll & Resolve via GUI-Only Methods| UI_APPROVE
-    GUI <-->|Same-UID Signed Management Frames| RPC
-```
+> Interactive diagram: [diagrams/architecture-en.html](diagrams/architecture-en.html).
 
 ---
 
 ## 2. Two-Layer Provider Resolution Model
 
-Every credential stored in Ferret9 is assigned a `kind` string (such as `kubeconfig`, `postgres`, `openai`, or a user-defined custom kind). `ProviderRegistry` resolves providers in strict precedence order:
+Every credential stored in Ferret9 is assigned a `kind` string (such as `kubeconfig`, `postgres`, `openai`, or a user-defined custom kind). `ProviderRegistry` resolves providers in strict 3-tier precedence order:
 
-```mermaid
-flowchart LR
-    KIND["Credential kind (e.g. kubeconfig, postgres, stripe)"] --> L1{"1. Built-in Native CLI Provider? (15 kinds)"}
-    L1 -->|Match| P1["Swift Native Provider (Multi-profile parsing, flag validation, temp file/dir minting)"]
-    L1 -->|No| L2{"2. User Custom YAML Exists? (~/.config/ferret9/providers/*.yaml)"}
-    L2 -->|Match| P2["CustomYAMLProvider (Overrides built-in preset of same kind)"]
-    L2 -->|No| L3{"3. Built-in Catalog Entry? (45 Preset kinds)"}
-    L3 -->|Match| P3["PresetTokenProvider (HTTP Header or Env Var + Host Allowlist)"]
-    L3 -->|No| NONE["Unsupported Kind Error"]
-```
+1. **Built-in Native CLI Providers (15 kinds)** → Swift native adapters with multi-profile parsing, flag validation, and ephemeral file/dir minting.
+2. **User Custom YAML (`~/.config/ferret9/providers/*.yaml`)** → `CustomYAMLProvider`, allowing new internal endpoints or overriding a built-in preset of the same `kind`.
+3. **Built-in Catalog Presets (45 kinds)** → `PresetTokenProvider` supplying HTTP header templates, host allowlists, or env variable injection.
 
 - **Layer 1 — 15 Native CLI Brokers**: Purpose-built Swift adapters in `BuiltinProviders.swift` and `NativeCLIProviders.swift` (`kubeconfig`, `aliyun`, `aws`, `tcloud`, `cloudflare`, `feishu`, `redis`, `private-key`, `github`, `ossutil`, `postgres`, `mysql`, `mongodb`, `gitlab`, `docker-registry`).
 - **Layer 2 — 45 Declarative Presets**: Generated from `CredentialCatalog.swift` (33 HTTP API Presets + 12 Env/Token Vault Presets) covering Cloud, CI/CD, Databases, AI/ML, Observability, and SaaS.
@@ -81,46 +32,13 @@ flowchart LR
 
 ## 3. Execution, Approval & Leak-Prevention Flow
 
-```mermaid
-sequenceDiagram
-    participant Caller as ferret9 CLI / MCP
-    participant Socket as ferret9d IPC
-    participant Executor as BrokerExecutor
-    participant Gate as ApprovalGate
-    participant App as Ferret9.app (Human)
-    participant Child as Official Binary (kubectl/psql/curl...)
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="diagrams/request-flow-en-dark.png">
+  <source media="(prefers-color-scheme: light)" srcset="diagrams/request-flow-en-light.png">
+  <img alt="Ferret9 Execution and Approval Sequence" src="diagrams/request-flow-en-light.png">
+</picture>
 
-    Caller->>Socket: ExecRequest(name, command, cwd, reviewed)
-    Socket->>Socket: PeerIdentity check (UID match)
-    Socket->>Executor: Resolve StoredCredential & Provider
-    Executor->>Executor: Reject paths containing "/" in command[0]
-    Executor->>Executor: provider.validatePolicy(command)
-    Executor->>Executor: Detect write vs read operation
-
-    alt Policy requires Touch ID (always, or writes when isWrite=true)
-        Executor->>Gate: Enqueue pending approval
-        Gate->>App: Render ApprovalBanner (command, cwd, peer path)
-        App-->>Gate: Human Touch ID approve / deny
-        alt Denied or Timed Out
-            Executor-->>Caller: Exit 2 (blocked=true)
-        end
-    end
-
-    Executor->>Executor: Strip sensitive env vars; keep safe locale/proxy keys
-    alt Ephemeral File or Config Dir Required
-        Executor->>Executor: Write 0600 file or 0700 dir (e.g. DOCKER_CONFIG, KUBECONFIG)
-    end
-    Executor->>Child: Spawn binary with isolated env + temp file path
-    Child-->>Executor: Stream stdout & stderr
-    Executor->>Executor: Shred temp file / remove temp dir immediately (defer)
-    Executor->>Executor: Redactor.containsSecret() check over all vault secrets
-    alt Secret Detected in Output
-        Executor-->>Caller: Drop output, emit leak-intercepted error, exit blocked
-    else Clean Output
-        Executor->>Executor: AuditStore appends redacted JSONL entry
-        Executor-->>Caller: Stream stdout / stderr + exit status
-    end
-```
+> Interactive sequence diagram: [diagrams/request-flow-en.html](diagrams/request-flow-en.html).
 
 ---
 

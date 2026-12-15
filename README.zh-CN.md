@@ -23,40 +23,13 @@
 
 Ferret9 把 **非可信的 AI 执行区**、**加密代发守护进程（ferret9d）** 和 **人工信任边界（Ferret9.app）** 彻底隔离：
 
-```mermaid
-flowchart LR
-    subgraph UNTRUSTED["AI Agent 与终端（零密钥接触区）"]
-        AGENT["AI 工具 / Shell - Cursor, Claude Code, Codex, Antigravity"]
-        GUARD["原生 Swift Agent Guard (~3 ms) - 拦截家目录凭据读取与裸 CLI"]
-        CLI["ferret9 CLI / MCP - 仅允许 list, run, test, audit"]
-        AGENT -->|工具调用| GUARD
-        GUARD -->|放行 ferret9 命令| CLI
-    end
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/diagrams/architecture-zh-dark.png">
+  <source media="(prefers-color-scheme: light)" srcset="docs/diagrams/architecture-zh-light.png">
+  <img alt="Ferret9 v2.0 系统架构图" src="docs/diagrams/architecture-zh-light.png">
+</picture>
 
-    subgraph BROKER["Ferret9 代发守护进程 (ferret9d LaunchAgent)"]
-        SOCK["Unix Socket (~/.ferret9/ferret9d.sock)"]
-        VAULT["EncryptedVault (AES-256-GCM + macOS Keychain)"]
-        EXEC["BrokerExecutor + Redactor (策略校验, 0600 临时注入, 泄漏拦截)"]
-        AUDIT["AuditStore (按天 JSONL 审计 ~/.ferret9/audit)"]
-        SOCK --> EXEC
-        VAULT --> EXEC
-        EXEC --> AUDIT
-    end
-
-    subgraph HUMAN["人工信任边界 (Ferret9.app 桌面端)"]
-        APP["Touch ID 审批弹窗, 透明导入向导, 60 种凭据目录, 中英文切换"]
-    end
-
-    subgraph TARGETS["下游真实工具与接口"]
-        NCLI["15 个原生 CLI (kubectl, aws, aliyun, tccli, psql, glab, docker...)"]
-        PRESET["45 个预设 + 自定义 YAML (OpenAI, Anthropic, Stripe, Sentry...)"]
-    end
-
-    CLI <-->|校验 Peer UID| SOCK
-    EXEC <-->|写操作触发 Touch ID| APP
-    EXEC -->|隔离环境变量或 0600 临时文件| NCLI
-    EXEC -->|临时 Header 或隔离环境变量| PRESET
-```
+> 交互式图表：在浏览器打开 [docs/diagrams/architecture-zh.html](docs/diagrams/architecture-zh.html)（支持亮/暗模式切换、节点溯源及 SVG/PNG 导出）。
 
 ---
 
@@ -64,38 +37,13 @@ flowchart LR
 
 AI 通过 `ferret9 list` 只能看到凭据名称和用途说明；真密钥全程留在 `ferret9d` 内存中，单次调用时注入子进程并在退出时物理清理：
 
-```mermaid
-sequenceDiagram
-    actor Agent as AI Agent / 用户
-    participant Guard as Agent Guard (~3 ms)
-    participant CLI as ferret9 CLI
-    participant Daemon as ferret9d 守护进程
-    actor Human as Ferret9.app (Touch ID)
-    participant Tool as 目标 CLI / API
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/diagrams/request-flow-zh-dark.png">
+  <source media="(prefers-color-scheme: light)" srcset="docs/diagrams/request-flow-zh-light.png">
+  <img alt="Ferret9 命令代发与 Touch ID 审批时序图" src="docs/diagrams/request-flow-zh-light.png">
+</picture>
 
-    Agent->>Guard: 读取 ~/.aws/credentials 或直接执行 kubectl
-    Guard-->>Agent: 直接拒绝（引导改用 ferret9 list / run）
-
-    Agent->>CLI: ferret9 list
-    CLI->>Daemon: 通过 Unix Socket 查询清单
-    Daemon-->>Agent: 仅返回名称、类型、说明、审批策略（无任何密钥）
-
-    Agent->>CLI: ferret9 run prod-k8s -- kubectl get pods
-    CLI->>Daemon: 发送 ExecRequest 与调用方 UID
-    Daemon->>Daemon: 校验 PeerTrustPolicy 与 validatePolicy()
-
-    alt 写操作或策略设为 writes / always
-        Daemon->>Human: 弹出审批提示（展示命令、目录、调用方）
-        Human-->>Daemon: Touch ID 批准
-    end
-
-    Daemon->>Daemon: 生成 0600 临时文件 / 0700 DOCKER_CONFIG 或最小环境变量
-    Daemon->>Tool: 以干净环境拉起子进程执行
-    Tool-->>Daemon: 返回 stdout / stderr / 退出码
-    Daemon->>Daemon: Redactor 检测是否泄漏密钥，并彻底粉碎临时文件
-    Daemon->>Daemon: 追加脱敏记录到当日 JSONL 审计日志
-    Daemon-->>Agent: 流式返回安全输出
-```
+> 交互式时序图：[docs/diagrams/request-flow-zh.html](docs/diagrams/request-flow-zh.html)。
 
 ---
 
@@ -103,14 +51,13 @@ sequenceDiagram
 
 首次打开 `Ferret9.app` 时不会偷偷扫描、更不会私自入库。引导页会先写清楚全部扫描位置与只读保证，让你逐项勾选后才加密复制进库：
 
-```mermaid
-flowchart LR
-    OPEN["1. 打开 Ferret9.app"] --> NOTICE["2. 查看透明承诺 (仅只读扫描，原文件零改动)"]
-    NOTICE --> SCAN["3. 用户点击扫描 (18 个官方标准路径)"]
-    SCAN --> REVIEW["4. 核对并勾选清单 (支持反选、改名、设审批策略)"]
-    REVIEW --> IMPORT["5. 加密写入凭据库 (AES-256-GCM 独立副本)"]
-    IMPORT --> GUARD["6. 一键启用 Agent Guard (防护 11 款 AI 工具)"]
-```
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/diagrams/workflow-zh-dark.png">
+  <source media="(prefers-color-scheme: light)" srcset="docs/diagrams/workflow-zh-light.png">
+  <img alt="Ferret9 开箱引导与 Agent Guard 拦截流程图" src="docs/diagrams/workflow-zh-light.png">
+</picture>
+
+> 交互式流程图：[docs/diagrams/workflow-zh.html](docs/diagrams/workflow-zh.html)。
 
 后续你还可以随时点开主导航第 3 个顶层菜单 **「凭据目录与格式 (60)」**：查看官方默认路径和格式样例、一键复制模板、或直接点 **「立即导入 →」** 进入对应类型的引导表单；支持任意自定义文件名和目录的配置文件。
 

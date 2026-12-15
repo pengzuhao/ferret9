@@ -23,40 +23,13 @@ Let Cursor, Claude Code, Codex, Antigravity, and terminal scripts run `kubectl`,
 
 Ferret9 separates **Untrusted AI Execution**, the **Encrypted Broker Daemon**, and the **Human Trust Boundary**:
 
-```mermaid
-flowchart LR
-    subgraph UNTRUSTED["AI Agents & Terminal (Zero Secret Access)"]
-        AGENT["AI Agent / Shell - Cursor, Claude, Codex, Antigravity"]
-        GUARD["Native Swift Agent Guard (~3 ms) - Blocks direct secret reads"]
-        CLI["ferret9 CLI / MCP - list (metadata), run, test, audit"]
-        AGENT -->|Tool Call| GUARD
-        GUARD -->|Allowed ferret9 Cmd| CLI
-    end
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/diagrams/architecture-en-dark.png">
+  <source media="(prefers-color-scheme: light)" srcset="docs/diagrams/architecture-en-light.png">
+  <img alt="Ferret9 v2.0 Architecture Diagram" src="docs/diagrams/architecture-en-light.png">
+</picture>
 
-    subgraph BROKER["Ferret9 Broker Daemon (ferret9d LaunchAgent)"]
-        SOCK["Unix Socket (~/.ferret9/ferret9d.sock)"]
-        VAULT["EncryptedVault (AES-256-GCM + Keychain)"]
-        EXEC["BrokerExecutor + Redactor (Policy, Ephemeral 0600, Leak Block)"]
-        AUDIT["AuditStore (Daily JSONL under ~/.ferret9/audit)"]
-        SOCK --> EXEC
-        VAULT --> EXEC
-        EXEC --> AUDIT
-    end
-
-    subgraph HUMAN["Human Trust Boundary (Ferret9.app GUI)"]
-        APP["Touch ID Approval, Onboarding Wizard, Catalog (60), EN / ZH UI"]
-    end
-
-    subgraph TARGETS["Target CLIs & APIs"]
-        NCLI["15 Native CLIs (kubectl, aws, aliyun, tccli, psql, glab, docker...)"]
-        PRESET["45 Presets + Custom YAML (OpenAI, Anthropic, Stripe, Sentry...)"]
-    end
-
-    CLI <-->|Peer UID Check| SOCK
-    EXEC <-->|Write Ops Need Touch ID| APP
-    EXEC -->|Scoped Env or Ephemeral 0600 File| NCLI
-    EXEC -->|Ephemeral Header or Scoped Env| PRESET
-```
+> Interactive diagram: open [docs/diagrams/architecture-en.html](docs/diagrams/architecture-en.html) in a browser (Dark/Light toggle, Guided Views, Semantic Lens, SVG/PNG export).
 
 ---
 
@@ -64,38 +37,13 @@ flowchart LR
 
 AI agents only ever see credential names and descriptions via `ferret9 list`. Secrets stay inside `ferret9d` and are injected directly into child processes for a single run:
 
-```mermaid
-sequenceDiagram
-    actor Agent as AI Agent / User
-    participant Guard as Agent Guard (~3 ms)
-    participant CLI as ferret9 CLI
-    participant Daemon as ferret9d Broker
-    actor Human as Ferret9.app (Touch ID)
-    participant Tool as Target CLI / API
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/diagrams/request-flow-en-dark.png">
+  <source media="(prefers-color-scheme: light)" srcset="docs/diagrams/request-flow-en-light.png">
+  <img alt="Ferret9 Execution and Touch ID Approval Sequence" src="docs/diagrams/request-flow-en-light.png">
+</picture>
 
-    Agent->>Guard: Read ~/.aws/credentials or raw kubectl
-    Guard-->>Agent: Denied (Redirect to ferret9 list / run)
-
-    Agent->>CLI: ferret9 list
-    CLI->>Daemon: List metadata over Unix Socket
-    Daemon-->>Agent: Name, kind, detail, approval policy (no secrets)
-
-    Agent->>CLI: ferret9 run prod-k8s -- kubectl get pods
-    CLI->>Daemon: ExecRequest + Peer UID
-    Daemon->>Daemon: Verify PeerTrustPolicy & validatePolicy()
-
-    alt Mutating command or policy = writes / always
-        Daemon->>Human: Push approval banner (command, cwd, caller)
-        Human-->>Daemon: Touch ID Approved
-    end
-
-    Daemon->>Daemon: Build 0600 temp file / 0700 DOCKER_CONFIG or scoped env
-    Daemon->>Tool: Spawn child process with clean environment
-    Tool-->>Daemon: stdout / stderr / exit code
-    Daemon->>Daemon: Redactor checks for secret leaks + shreds temp files
-    Daemon->>Daemon: Append redacted record to daily JSONL audit
-    Daemon-->>Agent: Stream clean output
-```
+> Interactive sequence diagram: [docs/diagrams/request-flow-en.html](docs/diagrams/request-flow-en.html).
 
 ---
 
@@ -103,14 +51,13 @@ sequenceDiagram
 
 First-time setup never imports behind your back. The **Onboarding Wizard** shows the exact 18 standard CLI paths before scanning, reads them in read-only mode, and lets you check or uncheck every item:
 
-```mermaid
-flowchart LR
-    OPEN["1. Launch Ferret9.app"] --> NOTICE["2. Read Trust Guarantees (Read-only, originals untouched)"]
-    NOTICE --> SCAN["3. Opt-in Scan (18 official CLI paths)"]
-    SCAN --> REVIEW["4. Confirm Checklist (Check/uncheck, name, Touch ID policy)"]
-    REVIEW --> IMPORT["5. Encrypt Copy to Vault (AES-256-GCM)"]
-    IMPORT --> GUARD["6. Enable Agent Guard (Protect 11 AI agents)"]
-```
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/diagrams/workflow-en-dark.png">
+  <source media="(prefers-color-scheme: light)" srcset="docs/diagrams/workflow-en-light.png">
+  <img alt="Ferret9 Onboarding and Agent Guard Workflow" src="docs/diagrams/workflow-en-light.png">
+</picture>
+
+> Interactive workflow diagram: [docs/diagrams/workflow-en.html](docs/diagrams/workflow-en.html).
 
 You can also add credentials anytime via the top-level **Catalog & Formats (60)** tab (**Copy Template** → **Import →**), drag-and-drop any custom config file, or fill guided fields.
 

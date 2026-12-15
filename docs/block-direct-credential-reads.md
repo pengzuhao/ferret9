@@ -6,27 +6,15 @@ Ferret9 v2.0 prevents this with a **native Swift PreToolUse hook** (`ferret9 gua
 
 ---
 
-## Decision Flowchart
+## Decision Workflow
 
-```mermaid
-flowchart TD
-    CALL["AI Tool Call (Read, Edit, Write, Grep, Bash)"] --> HOOK["ferret9 guard check <agent> (~3 ms)"]
-    HOOK --> TOOLTYPE{"File Tool or Shell Tool?"}
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="diagrams/workflow-en-dark.png">
+  <source media="(prefers-color-scheme: light)" srcset="diagrams/workflow-en-light.png">
+  <img alt="Ferret9 Onboarding and Agent Guard Workflow" src="diagrams/workflow-en-light.png">
+</picture>
 
-    TOOLTYPE -->|File Tool| CHECKPATH{"Targets protected path? (excludes ~/.ssh/*.pub)"}
-    CHECKPATH -->|Yes| DENY["Deny with redirect to ferret9 list / run"]
-    CHECKPATH -->|No| ALLOW["Allow"]
-
-    TOOLTYPE -->|Shell Tool| SPLIT["Split segments (;, &&, ||, pipe) & expand subshells"]
-    SPLIT --> ISF9{"Starts with ferret9?"}
-    ISF9 -->|Yes| F9CHECK{"Subcommand allowed AND no protected path AND no --socket?"}
-    F9CHECK -->|No| DENY
-    F9CHECK -->|Yes| ALLOW
-
-    ISF9 -->|No| RAWCHECK{"Mentions protected path, shell RC, or raw brokered CLI?"}
-    RAWCHECK -->|Yes| DENY
-    RAWCHECK -->|No| ALLOW
-```
+> Interactive workflow diagram: [diagrams/workflow-en.html](diagrams/workflow-en.html).
 
 ---
 
