@@ -31,6 +31,12 @@ public enum BrokerExecutor {
         "AWS_ACCESS_KEY_ID", "AWS_SECRET_ACCESS_KEY", "AWS_SESSION_TOKEN",
         "AWS_PROFILE", "AWS_SHARED_CREDENTIALS_FILE", "AWS_CONFIG_FILE",
         "GH_TOKEN", "GITHUB_TOKEN",
+        "OSS_ACCESS_KEY_ID", "OSS_ACCESS_KEY_SECRET", "OSS_SESSION_TOKEN",
+        "REDISCLI_AUTH",
+        "PGPASSWORD", "MYSQL_PWD", "MONGODB_URI", "FERRET9_MONGO_URI",
+        "GITLAB_TOKEN", "DOCKER_CONFIG",
+        "OPENAI_API_KEY", "ANTHROPIC_API_KEY", "GEMINI_API_KEY", "HF_TOKEN",
+        "STRIPE_API_KEY", "SLACK_BOT_TOKEN", "NOTION_TOKEN", "NPM_TOKEN",
         "TENCENTCLOUD_SECRET_ID", "TENCENTCLOUD_SECRET_KEY", "TENCENTCLOUD_TOKEN",
     ]
 
@@ -124,8 +130,10 @@ public enum BrokerExecutor {
         }
 
         var tempURL: URL?
+        var tempDirURL: URL?
         defer {
             if let tempURL { SecureFile.removeTempFile(tempURL) }
+            if let tempDirURL { try? FileManager.default.removeItem(at: tempDirURL) }
         }
 
         do {
@@ -135,7 +143,16 @@ public enum BrokerExecutor {
                 plan.extraSecrets += minted.secrets
             }
             let tempPath: String
-            if plan.needsTempFile {
+            if plan.needsTempFile && plan.tempConfigDir {
+                let dir = URL(fileURLWithPath: NSTemporaryDirectory(), isDirectory: true)
+                    .appendingPathComponent("ferret9-cfg-\(SecureFile.randomHex(bytes: 8))", isDirectory: true)
+                try SecureFile.ensurePrivateDirectory(dir, mode: 0o700)
+                tempDirURL = dir
+                let cfgURL = dir.appendingPathComponent("config.json")
+                try SecureFile.writePrivateAtomic(Data(plan.tempFileBody.utf8), to: cfgURL)
+                tempURL = cfgURL
+                tempPath = dir.path
+            } else if plan.needsTempFile {
                 let created = try SecureFile.createTempFile(prefix: "ferret9-exec", data: Data(plan.tempFileBody.utf8))
                 tempURL = created
                 tempPath = created.path

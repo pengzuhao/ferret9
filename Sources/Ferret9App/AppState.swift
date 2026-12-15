@@ -6,6 +6,7 @@ import SwiftUI
 enum AppTab: String, CaseIterable, Identifiable {
     case vault = "凭据列表"
     case audit = "审计日志"
+    case catalog = "凭据目录与格式"
     var id: String { rawValue }
 }
 
@@ -32,6 +33,20 @@ struct ActiveImportSession {
     var payload: Data
 }
 
+struct OnboardingImportItem: Identifiable, Equatable {
+    let id: String
+    let originalName: String
+    let kind: String
+    let fingerprint: String
+    let sourceDisplayPath: String
+    let absolutePath: String
+    let alreadyImported: Bool
+    var selected: Bool
+    var name: String
+    var detail: String
+    var approval: ApprovalPolicy
+}
+
 @MainActor
 final class AppState: ObservableObject {
     @Published var credentials: [CredentialSummary] = []
@@ -53,8 +68,22 @@ final class AppState: ObservableObject {
 
     @Published var isBusy: Bool = false
     @Published var statusMessage: String = ""
+    @Published var importFeedback: String = ""
+    @Published var pendingImportKind: String = ""
     @Published var showImportSheet: Bool = false
     @Published var showSettingsSheet: Bool = false
+    @Published var showOnboardingWizard: Bool = false
+    @Published var openSettingsSectionRaw: String = ""
+    @Published var language: AppLanguage {
+        didSet {
+            UserDefaults.standard.set(language.rawValue, forKey: "ferret9.language")
+        }
+    }
+    @Published var hasCompletedOnboarding: Bool {
+        didSet {
+            UserDefaults.standard.set(hasCompletedOnboarding, forKey: "ferret9.onboardingDone")
+        }
+    }
     @Published var requireBiometricForApprovals: Bool = true
     @Published var agentGuards: [AgentGuardStatus] = []
 
@@ -69,7 +98,25 @@ final class AppState: ObservableObject {
     private var pollTask: Task<Void, Never>?
 
     init() {
+        let savedLang = UserDefaults.standard.string(forKey: "ferret9.language") ?? "system"
+        self.language = AppLanguage(rawValue: savedLang) ?? .system
+        self.hasCompletedOnboarding = UserDefaults.standard.bool(forKey: "ferret9.onboardingDone")
         startPollingApprovals()
+    }
+
+    var isEnglish: Bool { language.isEnglish }
+
+    func t(_ zh: String, _ en: String) -> String {
+        isEnglish ? en : zh
+    }
+
+    func openOnboarding() {
+        showOnboardingWizard = true
+    }
+
+    func markOnboardingSeen() {
+        hasCompletedOnboarding = true
+        showOnboardingWizard = false
     }
 
     deinit {
@@ -193,6 +240,10 @@ final class AppState: ObservableObject {
             if aud.ok { self.audits = aud.audits }
             if app.ok { self.pendingApprovals = app.approvals }
             self.statusMessage = list.message
+            if self.daemonStatus != nil && self.credentials.isEmpty && !self.hasCompletedOnboarding
+                && !self.showOnboardingWizard && !self.showImportSheet {
+                self.showOnboardingWizard = true
+            }
         }
     }
 
@@ -206,34 +257,104 @@ final class AppState: ObservableObject {
         }
     }
 
+    func openImport(forKind kind: String = "") {
+        pendingImportKind = kind
+        importFeedback = ""
+        showImportSheet = true
+    }
+
+    func importDiscoveredItems(_ selections: [OnboardingImportItem]) async -> (added: Int, failed: [String]) {
+        var added = 0
+        var failed: [String] = []
+        var lastName: String?
+
+        for item in selections where item.selected && !item.alreadyImported {
+            let url = URL(fileURLWithPath: item.absolutePath)
+            guard let data = try? Data(contentsOf: url), !data.isEmpty else {
+                failed.append("\(item.name) (\(t("无法读取源文件", "Failed to read source file")))")
+                continue
+            }
+            let cleanName = item.name.trimmingCharacters(in: .whitespacesAndNewlines)
+            let finalName = cleanName.isEmpty ? item.originalName : cleanName
+            let overrideName: String? = (finalName == item.originalName) ? nil : finalName
+            let cleanDetail = item.detail.trimmingCharacters(in: .whitespacesAndNewlines)
+
+            do {
+                let res = try await BrokerClient.callAsync(.addInline(
+                    name: item.originalName,
+                    label: url.lastPathComponent,
+                    contentBase64: data.base64EncodedString(),
+                    origin: item.absolutePath,
+                    overrideName: overrideName,
+                    overrideKind: nil,
+                    overrideDetail: cleanDetail.isEmpty ? nil : cleanDetail,
+                    approval: item.approval,
+                    tags: nil
+                ))
+                if res.ok {
+                    added += 1
+                    lastName = overrideName ?? item.originalName
+                    self.credentials = res.credentials
+                } else {
+                    failed.append("\(finalName) (\(res.message))")
+                }
+            } catch {
+                failed.append("\(finalName) (\(error.localizedDescription))")
+            }
+        }
+
+        if let lastName {
+            self.selectedTab = .vault
+            self.selection = .credential(lastName)
+        }
+        self.hasCompletedOnboarding = true
+        self.statusMessage = t(
+            "已导入 \(added) 条\(failed.isEmpty ? "" : "，失败 \(failed.count) 条")",
+            "Imported \(added)\(failed.isEmpty ? "" : ", \(failed.count) failed")"
+        )
+        return (added, failed)
+    }
+
     func inspectImport(
         data: Data,
         label: String,
         originPath: String?,
+        defaultName: String = "",
         defaultKind: String = "",
         defaultDetail: String = ""
     ) {
+        importFeedback = ""
         activeImport = ActiveImportSession(label: label, originPath: originPath, payload: data)
         runAction {
-            let res = try await BrokerClient.callAsync(.inspectText(label: label, contentBase64: data.base64EncodedString()))
-            self.statusMessage = res.message
-            if res.ok {
-                self.candidates = res.candidates
-                self.candidateDrafts = [:]
-                for cand in res.candidates {
-                    self.candidateDrafts[cand.name] = CandidateDraft(
-                        name: cand.name,
-                        kind: defaultKind.isEmpty ? cand.kind : defaultKind,
-                        detail: defaultDetail.isEmpty ? cand.detail : defaultDetail,
-                        approval: .never
-                    )
+            do {
+                let res = try await BrokerClient.callAsync(.inspectText(label: label, contentBase64: data.base64EncodedString()))
+                self.statusMessage = res.message
+                if res.ok {
+                    self.candidates = res.candidates
+                    self.candidateDrafts = [:]
+                    let useCustomName = res.candidates.count == 1 && !defaultName.isEmpty
+                    for cand in res.candidates {
+                        self.candidateDrafts[cand.name] = CandidateDraft(
+                            name: useCustomName ? defaultName : cand.name,
+                            kind: defaultKind.isEmpty ? cand.kind : defaultKind,
+                            detail: defaultDetail.isEmpty ? cand.detail : defaultDetail,
+                            approval: .never
+                        )
+                    }
+                    if let first = res.candidates.first {
+                        self.selectedTab = .vault
+                        self.selection = .candidate(first.name)
+                        self.isDrawerOpen = true
+                        self.showImportSheet = false
+                    } else {
+                        self.importFeedback = "未识别到有效凭据，请核对下方格式说明，或切换到「按类型填写」直接录入。"
+                    }
+                } else {
+                    self.importFeedback = res.message
                 }
-                if let first = res.candidates.first {
-                    self.selectedTab = .vault
-                    self.selection = .candidate(first.name)
-                    self.isDrawerOpen = true
-                }
-                self.showImportSheet = false
+            } catch {
+                self.importFeedback = (error as? Ferret9Error)?.errorDescription ?? error.localizedDescription
+                throw error
             }
         }
     }

@@ -8,11 +8,11 @@ struct AuditTimelineView: View {
         VStack(spacing: 0) {
             HStack(spacing: 10) {
                 Image(systemName: "magnifyingglass").foregroundStyle(.secondary)
-                TextField("搜索凭据、命令或会话 ID…", text: $state.auditSearchText)
+                TextField(state.t("搜索凭据、命令或会话 ID…", "Search credential, command, or session…"), text: $state.auditSearchText)
                     .textFieldStyle(.plain)
-                Toggle("仅看写操作", isOn: $state.auditWritesOnly)
+                Toggle(state.t("仅看写操作", "Writes Only"), isOn: $state.auditWritesOnly)
                     .toggleStyle(.checkbox)
-                Button("刷新") { state.refreshAudits() }
+                Button(state.t("刷新", "Refresh")) { state.refreshAudits() }
                     .buttonStyle(.bordered)
                     .controlSize(.small)
             }
@@ -23,7 +23,7 @@ struct AuditTimelineView: View {
             Divider()
 
             if state.filteredAudits.isEmpty {
-                ContentUnavailableView("暂无审计记录", systemImage: "clock.arrow.circlepath")
+                ContentUnavailableView(state.t("暂无审计记录", "No Audit Entries"), systemImage: "clock.arrow.circlepath")
             } else {
                 List(state.filteredAudits) { entry in
                     VStack(alignment: .leading, spacing: 4) {
@@ -37,7 +37,7 @@ struct AuditTimelineView: View {
                                     .foregroundStyle(.secondary)
                             }
                             if entry.writeOperation {
-                                Text(entry.approvedByHuman ? "写 · 已审批" : "写操作")
+                                Text(entry.approvedByHuman ? state.t("写 · 已审批", "Write · Approved") : state.t("写操作", "Write"))
                                     .font(.caption2.weight(.semibold))
                                     .foregroundStyle(entry.approvedByHuman ? .green : .orange)
                                     .padding(.horizontal, 6)
@@ -45,7 +45,7 @@ struct AuditTimelineView: View {
                                     .background((entry.approvedByHuman ? Color.green : Color.orange).opacity(0.14), in: Capsule())
                             }
                             if entry.blocked {
-                                Text("已拦截")
+                                Text(state.t("已拦截", "Blocked"))
                                     .font(.caption2.weight(.semibold))
                                     .foregroundStyle(.red)
                                     .padding(.horizontal, 6)

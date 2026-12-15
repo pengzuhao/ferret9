@@ -55,7 +55,7 @@ EOF
 fi
 
 echo "==> Running guard.py adapter checks"
-for agent in cursor claude codex hermes trae copilot qoder lingma codebuddy kimi; do
+for agent in cursor claude antigravity codex hermes trae copilot qoder lingma codebuddy kimi; do
   python3 "$ROOT/scripts/check-guard.py" "$agent" "$ROOT/scripts/guard.py"
 done
 echo "ALL V2 TESTS PASSED"

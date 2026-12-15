@@ -57,6 +57,7 @@ public struct PreparedCredential: Equatable, Sendable {
 public struct ExecPlan: Sendable {
     public var binary: String
     public var needsTempFile: Bool
+    public var tempConfigDir: Bool
     public var arguments: @Sendable (String) -> [String]
     public var env: @Sendable (String) -> [String: String]
     public var tempFileBody: String
@@ -66,6 +67,7 @@ public struct ExecPlan: Sendable {
     public init(
         binary: String,
         needsTempFile: Bool,
+        tempConfigDir: Bool = false,
         arguments: @escaping @Sendable (String) -> [String],
         env: @escaping @Sendable (String) -> [String: String],
         tempFileBody: String = "",
@@ -74,6 +76,7 @@ public struct ExecPlan: Sendable {
     ) {
         self.binary = binary
         self.needsTempFile = needsTempFile
+        self.tempConfigDir = tempConfigDir
         self.arguments = arguments
         self.env = env
         self.tempFileBody = tempFileBody
@@ -123,12 +126,22 @@ public final class ProviderRegistry: @unchecked Sendable {
             PrivateKeyProvider(),
             GitHubProvider(),
             OssutilProvider(),
+            PostgresProvider(),
+            MySQLProvider(),
+            MongoDBProvider(),
+            GitLabProvider(),
+            DockerRegistryProvider(),
         ]
         var custom = 0
         if let customDirectory {
             let loaded = CustomYAMLProvider.loadAll(from: customDirectory)
             list.append(contentsOf: loaded)
             custom = loaded.count
+        }
+        var registeredKinds = Set(list.map(\.kind))
+        for entry in CredentialCatalog.all where !registeredKinds.contains(entry.id) {
+            list.append(PresetTokenProvider(entry: entry))
+            registeredKinds.insert(entry.id)
         }
         self.providers = list
         self.customCount = custom

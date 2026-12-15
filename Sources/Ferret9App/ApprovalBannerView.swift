@@ -16,7 +16,7 @@ struct ApprovalBannerView: View {
 
                         VStack(alignment: .leading, spacing: 4) {
                             HStack(spacing: 6) {
-                                Text("等待人工审批")
+                                Text(state.t("等待人工审批", "Approval Required"))
                                     .font(.headline)
                                 Text(item.credential)
                                     .font(.caption.monospaced().weight(.semibold))
@@ -24,7 +24,7 @@ struct ApprovalBannerView: View {
                                     .padding(.vertical, 2)
                                     .background(.orange.opacity(0.18), in: Capsule())
                                 if item.writeOperation {
-                                    Text("写操作")
+                                    Text(state.t("写操作", "Write"))
                                         .font(.caption2.weight(.semibold))
                                         .foregroundStyle(.red)
                                         .padding(.horizontal, 6)
@@ -37,7 +37,7 @@ struct ApprovalBannerView: View {
                                 .textSelection(.enabled)
                                 .lineLimit(3)
                             if !item.cwd.isEmpty {
-                                Text("目录：\(item.cwd)")
+                                Text("\(state.t("目录：", "Dir: "))\(item.cwd)")
                                     .font(.caption)
                                     .foregroundStyle(.secondary)
                             }
@@ -46,7 +46,7 @@ struct ApprovalBannerView: View {
                         Spacer()
 
                         HStack(spacing: 8) {
-                            Button("拒绝", role: .destructive) {
+                            Button(state.t("拒绝", "Deny"), role: .destructive) {
                                 state.resolveApproval(item, approve: false)
                             }
                             .buttonStyle(.bordered)
@@ -54,7 +54,7 @@ struct ApprovalBannerView: View {
                             Button {
                                 state.resolveApproval(item, approve: true)
                             } label: {
-                                Label("批准", systemImage: "touchid")
+                                Label(state.t("批准", "Approve"), systemImage: "touchid")
                             }
                             .buttonStyle(.borderedProminent)
                             .tint(.orange)

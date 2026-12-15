@@ -16,7 +16,7 @@ struct ProbeSheetView: View {
             HStack(alignment: .top) {
                 VStack(alignment: .leading, spacing: 6) {
                     HStack(spacing: 8) {
-                        Text("凭据连通性探测")
+                        Text(state.t("凭据连通性探测", "Credential Connectivity Probe"))
                             .font(.title3.weight(.semibold))
                         KindPillView(kind: credential.kind)
                         if let plan = state.activeProbePlan {
@@ -28,7 +28,7 @@ struct ProbeSheetView: View {
                             .font(.system(size: 13, weight: .semibold, design: .monospaced))
                         Text("·")
                             .foregroundStyle(.secondary)
-                        Text("指纹 \(credential.fingerprint)")
+                        Text("\(state.t("指纹", "Fingerprint")) \(credential.fingerprint)")
                             .font(.caption.monospaced())
                             .foregroundStyle(.secondary)
                     }
@@ -49,7 +49,7 @@ struct ProbeSheetView: View {
             if let plan = state.activeProbePlan {
                 VStack(alignment: .leading, spacing: 10) {
                     HStack(spacing: 8) {
-                        Text("目标端点")
+                        Text(state.t("目标端点", "Target"))
                             .font(.caption.weight(.medium))
                             .foregroundStyle(.secondary)
                             .frame(width: 60, alignment: .leading)
@@ -62,7 +62,7 @@ struct ProbeSheetView: View {
                     Divider()
 
                     VStack(alignment: .leading, spacing: 6) {
-                        Text("将执行的只读命令 / 接口")
+                        Text(state.t("将执行的只读命令 / 接口", "Read-Only Command / Endpoint"))
                             .font(.caption.weight(.medium))
                             .foregroundStyle(.secondary)
                         Text(plan.commandDisplay)
@@ -79,7 +79,7 @@ struct ProbeSheetView: View {
                             .font(.caption)
                             .foregroundStyle(.secondary)
                             .padding(.top, 1)
-                        Text("\(plan.summary) 全程只读、不改任何资源，且输出自动脱敏并记入审计日志。")
+                        Text("\(plan.summary) \(state.t("全程只读、不改任何资源，且输出自动脱敏并记入审计日志。", "Strictly read-only, zero mutations; output is redacted and audited."))")
                             .font(.caption)
                             .foregroundStyle(.secondary)
                     }
@@ -93,7 +93,7 @@ struct ProbeSheetView: View {
             } else if state.probeError.isEmpty {
                 HStack(spacing: 8) {
                     ProgressView().controlSize(.small)
-                    Text("正在加载探测计划…")
+                    Text(state.t("正在加载探测计划…", "Loading probe plan…"))
                         .font(.callout)
                         .foregroundStyle(.secondary)
                 }
@@ -104,7 +104,7 @@ struct ProbeSheetView: View {
             if state.isProbing {
                 HStack(spacing: 10) {
                     ProgressView().controlSize(.small)
-                    Text("正在执行只读探测，请稍候…")
+                    Text(state.t("正在执行只读探测，请稍候…", "Running read-only probe…"))
                         .font(.callout)
                         .foregroundStyle(.secondary)
                 }
@@ -129,7 +129,7 @@ struct ProbeSheetView: View {
 
             // Action Footer
             HStack(spacing: 10) {
-                Button("关闭") {
+                Button(state.t("关闭", "Close")) {
                     state.closeProbeSheet()
                 }
                 .keyboardShortcut(.cancelAction)
@@ -137,10 +137,10 @@ struct ProbeSheetView: View {
                 Spacer()
 
                 if let result = state.activeProbeResult, !result.output.isEmpty {
-                    Button("复制输出") {
+                    Button(state.t("复制输出", "Copy Output")) {
                         NSPasteboard.general.clearContents()
                         NSPasteboard.general.setString(result.output, forType: .string)
-                        state.statusMessage = "已复制探测输出"
+                        state.statusMessage = state.t("已复制探测输出", "Probe output copied")
                     }
                     .buttonStyle(.bordered)
                 }
@@ -162,15 +162,15 @@ struct ProbeSheetView: View {
 
     private var confirmButtonTitle: String {
         if state.activeProbeResult != nil {
-            return "重新探测"
+            return state.t("重新探测", "Re-run Probe")
         }
         if credential.approval == .always {
-            return "Touch ID 确认并探测"
+            return state.t("Touch ID 确认并探测", "Confirm with Touch ID & Probe")
         }
         if state.activeProbePlan?.mode == .remoteReadOnly {
-            return "确认执行只读探测"
+            return state.t("确认执行只读探测", "Run Read-Only Probe")
         }
-        return "执行本地校验"
+        return state.t("执行本地校验", "Run Local Validation")
     }
 
     private var confirmButtonIcon: String {

@@ -16,10 +16,15 @@ import sys
 REASON = "凭据只能走 ferret9。先跑 ferret9 list 选凭据，再用 ferret9 run <名称> -- <命令>。不要把家目录里的凭据文件交给 CLI。"
 
 PROTECTED = (
-    ".ferret9", ".kube", ".aliyun", ".aws", ".ssh", ".cloudflare", ".tcloud",
+    ".ferret9", ".kube", ".aliyun", ".aws", ".ssh", ".cloudflare", ".tcloud", ".tccli",
     ".ossutilconfig", ".netrc", ".feishu", ".redis",
+    ".pgpass", ".my.cnf", ".npmrc", ".pypirc", ".sentryclirc", ".vault-token",
 )
-PROTECTED_DIRS = (".config/gh", ".config/gcloud", ".config/ferret9")
+PROTECTED_PREFIXES = (".ossutilconfig",)
+PROTECTED_DIRS = (
+    ".config/gh", ".config/gcloud", ".config/ferret9", ".config/glab-cli",
+    ".docker/config.json", ".cache/huggingface/token", ".cargo/credentials.toml", ".terraform.d",
+)
 ALLOWED_FERRET_SUBCOMMANDS = {
     "list", "ls", "run", "doctor", "audit", "approvals", "deny", "test",
     "version", "-v", "--version", "help", "-h", "--help",
@@ -27,12 +32,12 @@ ALLOWED_FERRET_SUBCOMMANDS = {
 SHELL_FILES = (".zshrc", ".bashrc", ".zprofile", ".bash_profile")
 READ_TOOLS = {
     "read", "read_file", "view", "view_file", "view_file_outline",
-    "grep", "grep_search", "find_by_name", "edit_file", "write_file",
+    "grep", "grep_search", "find_by_name", "edit", "edit_file", "write", "write_file",
 }
 SHELL_TOOLS = {"bash", "terminal", "shell", "runcommand", "run_command"}
 # 这些命令会直接读家目录凭据或绕过审计，必须经 ferret9 run 调用。
 BROKERED = {
-    "kubectl", "aliyun", "aws", "gh", "ssh", "ssh-keygen",
+    "kubectl", "aliyun", "aws", "gh", "glab", "ssh", "ssh-keygen",
     "tccli", "ossutil", "redis-cli",
 }
 ENV_ASSIGN_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*=.*$")
@@ -68,7 +73,7 @@ def is_protected_relative(rel):
     if rel.startswith(".ssh" + os.sep) and rel.endswith(".pub"):
         return False
     first = rel.split(os.sep, 1)[0]
-    if first in PROTECTED or rel in SHELL_FILES:
+    if first in PROTECTED or any(first.startswith(p) for p in PROTECTED_PREFIXES) or rel in SHELL_FILES:
         return True
     return any(rel == d or rel.startswith(d + os.sep) for d in PROTECTED_DIRS)
 
@@ -257,8 +262,9 @@ def command_blocked(command):
 
 
 def decide(payload):
-    tool = str(payload.get("tool_name") or payload.get("toolName") or "").lower()
-    inner = payload.get("tool_input") or payload.get("toolArgs") or {}
+    tool_call = payload.get("toolCall") if isinstance(payload.get("toolCall"), dict) else {}
+    tool = str(payload.get("tool_name") or payload.get("toolName") or tool_call.get("name") or "").lower()
+    inner = payload.get("tool_input") or payload.get("toolArgs") or tool_call.get("args") or {}
     if not isinstance(inner, dict):
         inner = {}
     path = (
@@ -268,6 +274,7 @@ def decide(payload):
         or inner.get("file_path")
         or inner.get("path")
         or inner.get("Path")
+        or inner.get("TargetFile")
         or inner.get("AbsolutePath")
         or inner.get("SearchPath")
     )
@@ -299,6 +306,8 @@ def emit(agent, block):
             out = {}
     elif agent == "hermes":
         out = {"action": "block", "message": REASON} if block else {"action": "allow"}
+    elif agent == "antigravity":
+        out = {"decision": "deny", "reason": REASON} if block else {"decision": "allow"}
     elif agent in ("codex", "kimi"):
         if block:
             print(REASON, file=sys.stderr)

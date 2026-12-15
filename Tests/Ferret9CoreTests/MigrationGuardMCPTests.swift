@@ -79,6 +79,14 @@ struct MigrationGuardMCPTests {
         #expect(AgentGuard.isProtectedPath("/Users/tester/.kube/config", home: home))
         #expect(AgentGuard.isProtectedPath("/Users/tester/.ferret9/.master.key", home: home))
         #expect(AgentGuard.isProtectedPath("/Users/tester/.ferret9/vault.f9v", home: home))
+        #expect(AgentGuard.isProtectedPath("/Users/tester/.ossutilconfig-sp", home: home))
+        #expect(AgentGuard.isProtectedPath("~/.ossutilconfig-sh", home: home))
+        #expect(AgentGuard.isProtectedPath("/Users/tester/.tccli/default.credential", home: home))
+        #expect(AgentGuard.isProtectedPath("/Users/tester/.pgpass", home: home))
+        #expect(AgentGuard.isProtectedPath("/Users/tester/.my.cnf", home: home))
+        #expect(AgentGuard.isProtectedPath("/Users/tester/.npmrc", home: home))
+        #expect(AgentGuard.isProtectedPath("/Users/tester/.docker/config.json", home: home))
+        #expect(AgentGuard.isProtectedPath("/Users/tester/.config/glab-cli/config.yml", home: home))
         #expect(AgentGuard.isProtectedPath("$HOME/.ferret9/audit/2026-12-13.jsonl", home: home))
         #expect(AgentGuard.isProtectedPath(".ferret9/.master.key", home: home))
         #expect(AgentGuard.isProtectedPath("$HOME/.aws/credentials", home: home))
@@ -108,6 +116,18 @@ struct MigrationGuardMCPTests {
         #expect(!AgentGuard.isCommandBlocked("ferret9 audit", home: home))
         #expect(!AgentGuard.isCommandBlocked("ferret9 run prod-k8s -- kubectl get ns", home: home))
         #expect(!AgentGuard.isCommandBlocked("ferret9 run prod-k8s -- kubectl get ns -o json | jq .", home: home))
+        #expect(!AgentGuard.isCommandBlocked("docker ps", home: home))
+        #expect(!AgentGuard.isCommandBlocked("npm test", home: home))
+
+        // Antigravity toolCall payload & response adapter
+        let agRead = Data(#"{"toolCall":{"name":"read_file","args":{"Path":"~/.ossutilconfig-sp"}}}"#.utf8)
+        #expect(try AgentGuard.decide(payloadJSON: agRead, home: home))
+        let agCmd = Data(#"{"toolCall":{"name":"run_command","args":{"CommandLine":"ossutil ls oss://b/"}}}"#.utf8)
+        #expect(try AgentGuard.decide(payloadJSON: agCmd, home: home))
+        let agSafe = Data(#"{"toolCall":{"name":"run_command","args":{"CommandLine":"ferret9 run oss-sp -- ossutil ls oss://b/"}}}"#.utf8)
+        #expect(try !AgentGuard.decide(payloadJSON: agSafe, home: home))
+        let agOut = AgentGuard.formatResponse(agent: "antigravity", block: true)
+        #expect(agOut.exitCode == 0 && agOut.stdout.contains("\"decision\":\"deny\""))
     }
 
     @Test("MCPServer handles initialize and tools/list JSON-RPC 2.0 requests")
@@ -159,17 +179,27 @@ struct MigrationGuardMCPTests {
         let cursorDir = fakeHome.appendingPathComponent(".cursor", isDirectory: true)
         let claudeDir = fakeHome.appendingPathComponent(".claude", isDirectory: true)
         let codexDir = fakeHome.appendingPathComponent(".codex", isDirectory: true)
+        let antigravityDir = fakeHome.appendingPathComponent(".gemini/config/plugins", isDirectory: true)
         try FileManager.default.createDirectory(at: cursorDir, withIntermediateDirectories: true)
         try FileManager.default.createDirectory(at: claudeDir, withIntermediateDirectories: true)
         try FileManager.default.createDirectory(at: codexDir, withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(at: antigravityDir, withIntermediateDirectories: true)
 
         // Pre-existing user hook in Cursor hooks.json must be preserved!
         let existingCursor = #"{"version":1,"hooks":{"beforeShellExecution":[{"command":"/usr/local/bin/my-custom-hook"}]}}"#
         try Data(existingCursor.utf8).write(to: cursorDir.appendingPathComponent("hooks.json"))
 
         let installed = try AgentGuardInstaller.installDetected(home: fakeHome.path, ferret9Binary: "/usr/local/bin/ferret9")
-        #expect(installed.count == 3)
+        #expect(installed.count == 4)
         #expect(installed.allSatisfy { $0.state == .nativeSwift })
+
+        let claudeText = try String(contentsOf: claudeDir.appendingPathComponent("settings.json"), encoding: .utf8)
+        #expect(claudeText.contains("Read|Edit|Write|Grep|Bash"))
+
+        let agHooksText = try String(contentsOf: antigravityDir.appendingPathComponent("ferret9-guard/hooks.json"), encoding: .utf8)
+        #expect(agHooksText.contains("/usr/local/bin/ferret9 guard check antigravity"))
+        let agUninstall = try AgentGuardInstaller.uninstall(agent: "antigravity", home: fakeHome.path)
+        #expect(agUninstall.state == .notInstalled)
 
         let cursorHooksText = try String(contentsOf: cursorDir.appendingPathComponent("hooks.json"), encoding: .utf8)
         #expect(cursorHooksText.contains("/usr/local/bin/my-custom-hook"))

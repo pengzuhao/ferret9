@@ -8,10 +8,15 @@ public enum AgentGuard {
     public static let reason = "凭据只能走 ferret9。先跑 ferret9 list 选凭据，再用 ferret9 run <名称> -- <命令>。不要直接读取家目录里的凭据文件。"
 
     private static let protectedRoots: Set<String> = [
-        ".ferret9", ".kube", ".aliyun", ".aws", ".ssh", ".cloudflare", ".tcloud",
+        ".ferret9", ".kube", ".aliyun", ".aws", ".ssh", ".cloudflare", ".tcloud", ".tccli",
         ".ossutilconfig", ".netrc", ".feishu", ".redis",
+        ".pgpass", ".my.cnf", ".npmrc", ".pypirc", ".sentryclirc", ".vault-token",
     ]
-    private static let protectedDirs: [String] = [".config/gh", ".config/gcloud", ".config/ferret9"]
+    private static let protectedPrefixes: [String] = [".ossutilconfig"]
+    private static let protectedDirs: [String] = [
+        ".config/gh", ".config/gcloud", ".config/ferret9", ".config/glab-cli",
+        ".docker/config.json", ".cache/huggingface/token", ".cargo/credentials.toml", ".terraform.d",
+    ]
     /// Subcommands safe for AI agents to invoke via CLI.
     /// Management / privilege-changing commands (`approve`, `policy`, `delete`, `replace`, `add`,
     /// `daemon`, `guard`, `migrate-v1`, `inspect`) are blocked so an agent cannot tamper with the vault
@@ -23,11 +28,11 @@ public enum AgentGuard {
     private static let shellFiles: Set<String> = [".zshrc", ".bashrc", ".zprofile", ".bash_profile"]
     private static let readTools: Set<String> = [
         "read", "read_file", "view", "view_file", "view_file_outline",
-        "grep", "grep_search", "find_by_name", "edit_file", "write_file",
+        "grep", "grep_search", "find_by_name", "edit", "edit_file", "write", "write_file",
     ]
     private static let shellTools: Set<String> = ["bash", "terminal", "shell", "runcommand", "run_command"]
     private static let brokeredBinaries: Set<String> = [
-        "kubectl", "helm", "aliyun", "aws", "gh", "ssh", "ssh-keygen", "tccli", "ossutil", "redis-cli",
+        "kubectl", "helm", "aliyun", "aws", "gh", "glab", "ssh", "ssh-keygen", "tccli", "ossutil", "redis-cli",
     ]
     private static let wrapperBinaries: Set<String> = ["env", "command", "exec", "nohup", "time", "sudo", "timeout", "nice"]
 
@@ -66,7 +71,11 @@ public enum AgentGuard {
         if rel.hasPrefix(".ssh/") && rel.hasSuffix(".pub") { return false }
 
         let first = String(rel.split(separator: "/", maxSplits: 1).first ?? "")
-        if protectedRoots.contains(first) || shellFiles.contains(rel) { return true }
+        if protectedRoots.contains(first)
+            || protectedPrefixes.contains(where: { first.hasPrefix($0) })
+            || shellFiles.contains(rel) {
+            return true
+        }
         return protectedDirs.contains { rel == $0 || rel.hasPrefix($0 + "/") }
     }
 
@@ -89,8 +98,17 @@ public enum AgentGuard {
             throw Ferret9Error.invalid("输入不是合法 JSON 对象")
         }
 
-        let tool = ((obj["tool_name"] as? String) ?? (obj["toolName"] as? String) ?? "").lowercased()
-        let inner = (obj["tool_input"] as? [String: Any]) ?? (obj["toolArgs"] as? [String: Any]) ?? [:]
+        let toolCall = obj["toolCall"] as? [String: Any]
+        let tool = (
+            (obj["tool_name"] as? String)
+                ?? (obj["toolName"] as? String)
+                ?? (toolCall?["name"] as? String)
+                ?? ""
+        ).lowercased()
+        let inner = (obj["tool_input"] as? [String: Any])
+            ?? (obj["toolArgs"] as? [String: Any])
+            ?? (toolCall?["args"] as? [String: Any])
+            ?? [:]
 
         let path = (obj["file_path"] as? String)
             ?? (obj["filePath"] as? String)
@@ -98,6 +116,7 @@ public enum AgentGuard {
             ?? (inner["file_path"] as? String)
             ?? (inner["path"] as? String)
             ?? (inner["Path"] as? String)
+            ?? (inner["TargetFile"] as? String)
             ?? (inner["AbsolutePath"] as? String)
             ?? (inner["SearchPath"] as? String)
 
@@ -137,6 +156,12 @@ public enum AgentGuard {
             let dict: [String: Any] = block
                 ? ["action": "block", "message": reason]
                 : ["action": "allow"]
+            return (encodeJSON(dict), "", 0)
+
+        case "antigravity":
+            let dict: [String: Any] = block
+                ? ["decision": "deny", "reason": reason]
+                : ["decision": "allow"]
             return (encodeJSON(dict), "", 0)
 
         case "codex", "kimi":

@@ -95,9 +95,9 @@ public enum ProbeEngine {
                 credential: item.name,
                 kind: item.kind,
                 mode: .fieldCheckOnly,
-                target: "本机（不发起网络连接）",
+                target: item.fields["endpoint"].flatMap { $0.isEmpty ? nil : $0 } ?? "本机（不发起网络连接）",
                 commandDisplay: "校验 access_key_id / access_key_secret 字段完整性",
-                summary: "ossutil 类型暂不支持远端代发探测，仅校验库内加密字段完整。",
+                summary: "本地校验加密字段完整性（不连线上 OSS），代发请用 ferret9 run。",
                 supported: true
             )
 
@@ -108,7 +108,7 @@ public enum ProbeEngine {
                 mode: .fieldCheckOnly,
                 target: item.fields["host"].flatMap { $0.isEmpty ? nil : $0 } ?? "本机（不发起网络连接）",
                 commandDisplay: "校验 host / password 字段完整性（不连线上 Redis）",
-                summary: "Redis 类型暂不支持远端代发探测，仅校验库内加密字段完整。",
+                summary: "本地校验加密字段完整性（不连线上 Redis），代发请用 ferret9 run。",
                 supported: true
             )
 

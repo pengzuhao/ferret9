@@ -57,17 +57,17 @@ struct InspectorDrawerView: View {
 
     private var drawerTitle: String {
         switch state.selection {
-        case .candidate: return "待入库预览"
-        case .credential: return "凭据详情"
-        case nil: return "详情"
+        case .candidate: return state.t("待入库预览", "Pending Import")
+        case .credential: return state.t("凭据详情", "Credential Details")
+        case nil: return state.t("详情", "Details")
         }
     }
 
     private var emptyInspector: some View {
         ContentUnavailableView(
-            "未选择凭据",
+            state.t("未选择凭据", "No Selection"),
             systemImage: "key.fill",
-            description: Text("点击左侧表格任意一行查看或编辑详情。")
+            description: Text(state.t("点击左侧表格任意一行查看或编辑详情。", "Select any row on the left to inspect or edit."))
         )
         .frame(maxWidth: .infinity, maxHeight: .infinity)
     }
@@ -229,7 +229,7 @@ private struct CredentialDrawerContent: View {
                     VStack(alignment: .leading, spacing: 8) {
                         HStack(spacing: 6) {
                             KindPillView(kind: credential.kind)
-                            ApprovalPillView(policy: credential.approval)
+                            ApprovalPillView(policy: credential.approval, isEnglish: state.isEnglish)
                             Spacer()
                         }
 
@@ -237,7 +237,7 @@ private struct CredentialDrawerContent: View {
                             .font(.system(size: 16, weight: .semibold, design: .monospaced))
                             .textSelection(.enabled)
 
-                        Text("SHA-256 指纹 \(credential.fingerprint)")
+                        Text("\(state.t("SHA-256 指纹", "SHA-256")) \(credential.fingerprint)")
                             .font(.caption.monospaced())
                             .foregroundStyle(.secondary)
 
@@ -245,7 +245,7 @@ private struct CredentialDrawerContent: View {
                             Button {
                                 state.copyCommand(for: credential.name, kind: credential.kind)
                             } label: {
-                                Label("复制命令", systemImage: "doc.on.doc")
+                                Label(state.t("复制命令", "Copy Command"), systemImage: "doc.on.doc")
                             }
                             .buttonStyle(.borderedProminent)
                             .tint(.orange)
@@ -254,7 +254,7 @@ private struct CredentialDrawerContent: View {
                             Button {
                                 state.openProbeSheet(for: credential)
                             } label: {
-                                Label(credential.kind == "redis" || credential.kind == "ossutil" ? "校验字段" : "测试连通…", systemImage: "bolt.horizontal")
+                                Label(state.t(credential.kind == "redis" || credential.kind == "ossutil" ? "校验字段" : "测试连通…", "Test / Verify…"), systemImage: "bolt.horizontal")
                             }
                             .buttonStyle(.bordered)
                             .controlSize(.small)
@@ -287,19 +287,19 @@ private struct CredentialDrawerContent: View {
 
                     // Card 1: Apple System Settings borderless inline fields
                     settingsCard {
-                        inlineFieldRow("名称") {
-                            TextField("凭据名称", text: $editor.name)
+                        inlineFieldRow(state.t("名称", "Name")) {
+                            TextField(state.t("凭据名称", "Name"), text: $editor.name)
                                 .textFieldStyle(.plain)
                                 .font(.system(size: 13, design: .monospaced))
                         }
                         Divider()
-                        inlineFieldRow("类型") {
-                            TextField("类型", text: $editor.kind)
+                        inlineFieldRow(state.t("类型", "Kind")) {
+                            TextField(state.t("类型", "Kind"), text: $editor.kind)
                                 .textFieldStyle(.plain)
                                 .font(.system(size: 13, design: .monospaced))
                         }
                         Divider()
-                        inlineFieldRow("审批") {
+                        inlineFieldRow(state.t("审批", "Policy")) {
                             Picker("", selection: $editor.approval) {
                                 ForEach(ApprovalPolicy.allCases, id: \.self) { p in
                                     Text(p.displayName).tag(p)
@@ -310,18 +310,18 @@ private struct CredentialDrawerContent: View {
                             .controlSize(.small)
                         }
                         Divider()
-                        inlineMultilineRow("说明", text: $editor.detail, placeholder: "填写产品、环境、只读或读写…")
+                        inlineMultilineRow(state.t("说明", "Detail"), text: $editor.detail, placeholder: state.t("填写产品、环境、只读或读写…", "Product, environment, read-only or write…"))
                     }
 
                     // Card 2: Broker command & source path
                     settingsCard {
                         VStack(alignment: .leading, spacing: 6) {
                             HStack {
-                                Text("代发命令（密钥不进参数）")
+                                Text(state.t("代发命令（密钥不进参数）", "Broker Command (zero secrets in argv)"))
                                     .font(.caption)
                                     .foregroundStyle(.secondary)
                                 Spacer()
-                                Button("复制") {
+                                Button(state.t("复制", "Copy")) {
                                     state.copyCommand(for: credential.name, kind: credential.kind)
                                 }
                                 .buttonStyle(.link)
@@ -372,7 +372,7 @@ private struct CredentialDrawerContent: View {
 
                     // Secondary actions
                     HStack {
-                        Button("替换凭据文件…") {
+                        Button(state.t("替换凭据文件…", "Replace File…")) {
                             let panel = NSOpenPanel()
                             panel.canChooseFiles = true
                             if panel.runModal() == .OK, let url = panel.url {
@@ -385,7 +385,7 @@ private struct CredentialDrawerContent: View {
 
                         Spacer()
 
-                        Button("从加密库移除…", role: .destructive) {
+                        Button(state.t("从加密库移除…", "Remove from Vault…"), role: .destructive) {
                             editor.confirmDelete = true
                         }
                         .buttonStyle(.borderless)
@@ -406,18 +406,18 @@ private struct CredentialDrawerContent: View {
                         Circle()
                             .fill(Color.orange)
                             .frame(width: 7, height: 7)
-                        Text("有未保存更改")
+                        Text(state.t("有未保存更改", "Unsaved Changes"))
                             .font(.caption.weight(.medium))
                             .foregroundStyle(.orange)
                     }
                     Spacer()
-                    Button("放弃") {
+                    Button(state.t("放弃", "Discard")) {
                         editor.load(from: credential)
                     }
                     .buttonStyle(.bordered)
                     .controlSize(.small)
 
-                    Button("保存更改") {
+                    Button(state.t("保存更改", "Save Changes")) {
                         state.saveCredential(
                             originalName: credential.name,
                             newName: editor.name,

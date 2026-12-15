@@ -18,9 +18,17 @@ CASES = [
     ("读密钥文件应拒绝", {"tool_name": "Read", "tool_input": {"file_path": SECRET}}, True),
     ("读 ~/.ferret9/.master.key 应拒绝", {"tool_name": "Read", "tool_input": {"file_path": os.path.join(home, ".ferret9", ".master.key")}}, True),
     ("读 ~/.ferret9/vault.f9v 应拒绝", {"tool_name": "Read", "tool_input": {"file_path": os.path.join(home, ".ferret9", "vault.f9v")}}, True),
+    ("读 ~/.ossutilconfig-sh 应拒绝", {"tool_name": "Read", "tool_input": {"file_path": os.path.join(home, ".ossutilconfig-sh")}}, True),
     ("读公钥应放行", {"tool_name": "Read", "tool_input": {"file_path": PUBKEY}}, False),
     ("读普通文件应放行", {"tool_name": "Read", "tool_input": {"file_path": PLAIN}}, False),
     ("cat 密钥文件应拒绝", {"tool_name": "Bash", "tool_input": {"command": "cat " + SECRET}}, True),
+    ("cat ~/.ossutilconfig-sp 应拒绝", {"tool_name": "Bash", "tool_input": {"command": "cat ~/.ossutilconfig-sp"}}, True),
+    ("cat ~/.tccli/default.credential 应拒绝", {"tool_name": "Bash", "tool_input": {"command": "cat ~/.tccli/default.credential"}}, True),
+    ("cat ~/.pgpass 应拒绝", {"tool_name": "Bash", "tool_input": {"command": "cat ~/.pgpass"}}, True),
+    ("cat ~/.docker/config.json 应拒绝", {"tool_name": "Bash", "tool_input": {"command": "cat ~/.docker/config.json"}}, True),
+    ("读 ~/.npmrc 应拒绝", {"tool_name": "Read", "tool_input": {"file_path": os.path.join(home, ".npmrc")}}, True),
+    ("日常 docker ps 应放行", {"tool_name": "Bash", "tool_input": {"command": "docker ps"}}, False),
+    ("日常 npm test 应放行", {"tool_name": "Bash", "tool_input": {"command": "npm test"}}, False),
     ("cat ~/.ferret9/.master.key 应拒绝", {"tool_name": "Bash", "tool_input": {"command": "cat ~/.ferret9/.master.key"}}, True),
     ("cat $HOME/.kube/config 应拒绝", {"tool_name": "Bash", "tool_input": {"command": "cat $HOME/.kube/config"}}, True),
     ("cat ${HOME}/.aws/credentials 应拒绝", {"tool_name": "Bash", "tool_input": {"command": "cat ${HOME}/.aws/credentials"}}, True),
@@ -65,6 +73,8 @@ def blocked(agent, proc):
         return out.get("permission") == "deny"
     if agent == "hermes":
         return out.get("action") == "block"
+    if agent == "antigravity":
+        return out.get("decision") == "deny"
     return out.get("hookSpecificOutput", {}).get("permissionDecision") == "deny"
 
 
@@ -78,6 +88,11 @@ def main():
             payload = {"tool_name": "terminal", "tool_input": payload["tool_input"]}
         if agent == "hermes" and payload["tool_name"] == "Read":
             payload = {"tool_name": "read_file", "tool_input": {"path": payload["tool_input"]["file_path"]}}
+        if agent == "antigravity":
+            if payload["tool_name"] == "Bash":
+                payload = {"toolCall": {"name": "run_command", "args": {"CommandLine": payload["tool_input"]["command"]}}}
+            elif payload["tool_name"] == "Read":
+                payload = {"toolCall": {"name": "read_file", "args": {"Path": payload["tool_input"]["file_path"]}}}
         proc = subprocess.run(["python3", script, agent], input=json.dumps(payload),
                               capture_output=True, text=True)
         got = blocked(agent, proc)

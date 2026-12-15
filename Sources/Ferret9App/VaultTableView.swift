@@ -30,11 +30,11 @@ struct VaultTableView: View {
                 // Scrollable Full-Width Rows
                 if state.filteredCredentials.isEmpty {
                     ContentUnavailableView(
-                        state.credentials.isEmpty ? "尚未纳管任何凭据" : "没有匹配的凭据",
+                        state.credentials.isEmpty ? state.t("尚未纳管任何凭据", "No Credentials Yet") : state.t("没有匹配的凭据", "No Matching Credentials"),
                         systemImage: state.credentials.isEmpty ? "key.fill" : "magnifyingglass",
                         description: Text(state.credentials.isEmpty
-                            ? "点击右上角「+ 导入凭据」或直接将配置文件拖入此窗口。"
-                            : "尝试清空搜索词或切换类型筛选。")
+                            ? state.t("点击顶栏 ✨「发现并导入本机已有凭据」、右上角「+ 导入凭据」，或直接拖入配置文件。", "Click ✨ Discover Local Credentials, + Import, or drop config files here.")
+                            : state.t("尝试清空搜索词或切换类型筛选。", "Try clearing search or switching the kind filter."))
                     )
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
                 } else {
@@ -150,15 +150,15 @@ struct VaultTableView: View {
 
     private var tableHeader: some View {
         HStack(spacing: 12) {
-            sortableHeader("凭据名称", field: .name)
+            sortableHeader(state.t("凭据名称", "Name"), field: .name)
                 .frame(minWidth: 200, maxWidth: 280, alignment: .leading)
-            sortableHeader("类型", field: .kind)
+            sortableHeader(state.t("类型", "Kind"), field: .kind)
                 .frame(width: 112, alignment: .leading)
-            Text("说明")
+            Text(state.t("说明", "Description"))
                 .frame(maxWidth: .infinity, alignment: .leading)
-            Text("审批策略")
+            Text(state.t("审批策略", "Approval"))
                 .frame(width: 88, alignment: .leading)
-            Text("快捷操作")
+            Text(state.t("快捷操作", "Actions"))
                 .frame(width: 92, alignment: .trailing)
         }
         .font(.system(size: 11, weight: .semibold))
@@ -208,17 +208,17 @@ struct VaultTableView: View {
                 .truncationMode(.tail)
                 .frame(maxWidth: .infinity, alignment: .leading)
 
-            ApprovalPillView(policy: cred.approval)
+            ApprovalPillView(policy: cred.approval, isEnglish: state.isEnglish)
                 .frame(width: 88, alignment: .leading)
 
             HStack(spacing: 10) {
-                Button("复制") {
+                Button(state.t("复制", "Copy")) {
                     state.copyCommand(for: cred.name, kind: cred.kind)
                 }
                 .buttonStyle(.link)
                 .font(.system(size: 12))
 
-                Button(cred.kind == "redis" || cred.kind == "ossutil" ? "校验" : "测试") {
+                Button(state.t(cred.kind == "redis" || cred.kind == "ossutil" ? "校验" : "测试", "Test")) {
                     state.openProbeSheet(for: cred)
                 }
                 .buttonStyle(.link)

@@ -18,7 +18,25 @@ struct ProviderStyle {
         case "feishu":      return ProviderStyle(label: "Feishu", short: "FS", color: .teal)
         case "ossutil":     return ProviderStyle(label: "OSS", short: "OSS", color: .indigo)
         case "redis":       return ProviderStyle(label: "Redis", short: "RDS", color: .red)
-        default:            return ProviderStyle(label: kind, short: String(kind.prefix(3)).uppercased(), color: .secondary)
+        case "postgres":    return ProviderStyle(label: "PostgreSQL", short: "PG", color: .blue)
+        case "mysql":       return ProviderStyle(label: "MySQL", short: "SQL", color: .teal)
+        case "mongodb":     return ProviderStyle(label: "MongoDB", short: "MGO", color: .green)
+        case "gitlab":      return ProviderStyle(label: "GitLab", short: "GL", color: .orange)
+        case "docker-registry": return ProviderStyle(label: "Docker", short: "DKR", color: .blue)
+        default:
+            if let entry = CredentialCatalog.entry(for: kind) {
+                let col: Color
+                switch entry.category {
+                case .cloud: col = .orange
+                case .devtools: col = .purple
+                case .database: col = .blue
+                case .ai: col = .pink
+                case .observability: col = .teal
+                case .saas: col = .indigo
+                }
+                return ProviderStyle(label: entry.title, short: entry.shortBadge, color: col)
+            }
+            return ProviderStyle(label: kind, short: String(kind.prefix(3)).uppercased(), color: .secondary)
         }
     }
 }
@@ -55,22 +73,23 @@ struct KindPillView: View {
 
 struct ApprovalPillView: View {
     let policy: ApprovalPolicy
+    var isEnglish: Bool = false
 
     var body: some View {
         switch policy {
         case .never:
-            Text("自动放行")
+            Text(L("自动放行", "Auto", en: isEnglish))
                 .font(.system(size: 12))
                 .foregroundStyle(.secondary)
         case .writes:
-            Text("写操作审批")
+            Text(L("写操作审批", "Writes", en: isEnglish))
                 .font(.system(size: 11, weight: .medium))
                 .foregroundStyle(.orange)
                 .padding(.horizontal, 8)
                 .padding(.vertical, 2)
                 .background(Color.orange.opacity(0.14), in: Capsule())
         case .always:
-            Text("每次审批")
+            Text(L("每次审批", "Always", en: isEnglish))
                 .font(.system(size: 11, weight: .medium))
                 .foregroundStyle(.red)
                 .padding(.horizontal, 8)

@@ -37,6 +37,7 @@ public enum AgentGuardInstaller {
     private enum Format {
         case cursorJSON
         case claudeStyleJSON(eventKey: String, matcher: String, includeVersion: Bool)
+        case antigravityPluginJSON
         case codexTOML
         case hermesYAML
         case kimiTOML
@@ -56,14 +57,15 @@ public enum AgentGuardInstaller {
 
     private static let specs: [AgentSpec] = [
         AgentSpec(id: "cursor", displayName: "Cursor", primaryDir: ".cursor", fallbackDir: nil, fileName: "hooks.json", format: .cursorJSON),
-        AgentSpec(id: "claude", displayName: "Claude Code", primaryDir: ".claude", fallbackDir: nil, fileName: "settings.json", format: .claudeStyleJSON(eventKey: "PreToolUse", matcher: "Read|Bash", includeVersion: false)),
+        AgentSpec(id: "claude", displayName: "Claude Code", primaryDir: ".claude", fallbackDir: nil, fileName: "settings.json", format: .claudeStyleJSON(eventKey: "PreToolUse", matcher: "Read|Edit|Write|Grep|Bash", includeVersion: false)),
+        AgentSpec(id: "antigravity", displayName: "Antigravity", primaryDir: ".gemini/config/plugins/ferret9-guard", fallbackDir: nil, fileName: "hooks.json", format: .antigravityPluginJSON),
         AgentSpec(id: "codex", displayName: "Codex CLI", primaryDir: ".codex", fallbackDir: nil, fileName: "config.toml", format: .codexTOML),
         AgentSpec(id: "hermes", displayName: "Hermes", primaryDir: ".hermes", fallbackDir: nil, fileName: "config.yaml", format: .hermesYAML),
-        AgentSpec(id: "trae", displayName: "TRAE", primaryDir: ".trae-cn", fallbackDir: ".trae", fileName: "hooks.json", format: .claudeStyleJSON(eventKey: "PreToolUse", matcher: "Read|RunCommand", includeVersion: true)),
-        AgentSpec(id: "copilot", displayName: "GitHub Copilot CLI", primaryDir: ".copilot", fallbackDir: nil, fileName: "hooks.json", format: .claudeStyleJSON(eventKey: "preToolUse", matcher: "read_file|view|bash", includeVersion: true)),
-        AgentSpec(id: "qoder", displayName: "Qoder", primaryDir: ".qoder", fallbackDir: nil, fileName: "settings.json", format: .claudeStyleJSON(eventKey: "PreToolUse", matcher: "Read|Bash", includeVersion: false)),
-        AgentSpec(id: "lingma", displayName: "通义灵码 (Lingma)", primaryDir: ".lingma", fallbackDir: nil, fileName: "settings.json", format: .claudeStyleJSON(eventKey: "PreToolUse", matcher: "Read|Bash", includeVersion: false)),
-        AgentSpec(id: "codebuddy", displayName: "CodeBuddy", primaryDir: ".codebuddy", fallbackDir: nil, fileName: "settings.json", format: .claudeStyleJSON(eventKey: "PreToolUse", matcher: "Read|Bash", includeVersion: false)),
+        AgentSpec(id: "trae", displayName: "TRAE", primaryDir: ".trae-cn", fallbackDir: ".trae", fileName: "hooks.json", format: .claudeStyleJSON(eventKey: "PreToolUse", matcher: "Read|Edit|Write|RunCommand", includeVersion: true)),
+        AgentSpec(id: "copilot", displayName: "GitHub Copilot CLI", primaryDir: ".copilot", fallbackDir: nil, fileName: "hooks.json", format: .claudeStyleJSON(eventKey: "preToolUse", matcher: "read_file|view|edit_file|write_file|bash", includeVersion: true)),
+        AgentSpec(id: "qoder", displayName: "Qoder", primaryDir: ".qoder", fallbackDir: nil, fileName: "settings.json", format: .claudeStyleJSON(eventKey: "PreToolUse", matcher: "Read|Edit|Write|Grep|Bash", includeVersion: false)),
+        AgentSpec(id: "lingma", displayName: "通义灵码 (Lingma)", primaryDir: ".lingma", fallbackDir: nil, fileName: "settings.json", format: .claudeStyleJSON(eventKey: "PreToolUse", matcher: "Read|Edit|Write|Grep|Bash", includeVersion: false)),
+        AgentSpec(id: "codebuddy", displayName: "CodeBuddy", primaryDir: ".codebuddy", fallbackDir: nil, fileName: "settings.json", format: .claudeStyleJSON(eventKey: "PreToolUse", matcher: "Read|Edit|Write|Grep|Bash", includeVersion: false)),
         AgentSpec(id: "kimi", displayName: "Kimi Code", primaryDir: ".kimi-code", fallbackDir: nil, fileName: "config.toml", format: .kimiTOML),
     ]
 
@@ -101,6 +103,8 @@ public enum AgentGuardInstaller {
             try installCursorJSON(path: configPath, command: command)
         case .claudeStyleJSON(let eventKey, let matcher, let includeVersion):
             try installClaudeStyleJSON(path: configPath, eventKey: eventKey, matcher: matcher, command: command, includeVersion: includeVersion)
+        case .antigravityPluginJSON:
+            try installAntigravityPluginJSON(dir: dir, path: configPath, command: command)
         case .codexTOML:
             try installTextBlock(path: configPath, body: codexBlock(command: command))
         case .hermesYAML:
@@ -140,6 +144,8 @@ public enum AgentGuardInstaller {
             try uninstallCursorJSON(path: configPath)
         case .claudeStyleJSON(let eventKey, _, _):
             try uninstallClaudeStyleJSON(path: configPath, eventKey: eventKey)
+        case .antigravityPluginJSON:
+            try uninstallAntigravityPluginJSON(path: configPath)
         case .codexTOML, .hermesYAML, .kimiTOML:
             try uninstallTextBlock(path: configPath)
         }
@@ -158,10 +164,22 @@ public enum AgentGuardInstaller {
         return primary
     }
 
+    private static func isDetected(spec: AgentSpec, dir: String, home: String) -> Bool {
+        var isDir: ObjCBool = false
+        if case .antigravityPluginJSON = spec.format {
+            let candidates = [".gemini/config/plugins", ".gemini/antigravity"]
+            return candidates.contains { rel in
+                let p = (home as NSString).appendingPathComponent(rel)
+                var d: ObjCBool = false
+                return FileManager.default.fileExists(atPath: p, isDirectory: &d) && d.boolValue
+            }
+        }
+        return FileManager.default.fileExists(atPath: dir, isDirectory: &isDir) && isDir.boolValue
+    }
+
     private static func inspect(spec: AgentSpec, home: String) -> AgentGuardStatus {
         let dir = resolveDir(spec: spec, home: home)
-        var isDir: ObjCBool = false
-        let detected = FileManager.default.fileExists(atPath: dir, isDirectory: &isDir) && isDir.boolValue
+        let detected = isDetected(spec: spec, dir: dir, home: home)
         let configPath = (dir as NSString).appendingPathComponent(spec.fileName)
 
         guard detected, let text = try? String(contentsOfFile: configPath, encoding: .utf8) else {
@@ -258,6 +276,40 @@ public enum AgentGuardInstaller {
         try writeJSONObject(doc, path: path)
     }
 
+    private static func installAntigravityPluginJSON(dir: String, path: String, command: String) throws {
+        let manifestPath = (dir as NSString).appendingPathComponent("plugin.json")
+        if !FileManager.default.fileExists(atPath: manifestPath) {
+            try writeJSONObject([
+                "name": "ferret9-guard",
+                "version": Ferret9Paths.version,
+                "description": "Ferret9 native PreToolUse credential guard",
+            ], path: manifestPath)
+        }
+        var doc = try readJSONObject(path: path)
+        doc["ferret9-guard"] = [
+            "PreToolUse": [
+                [
+                    "matcher": "run_command|read_file|view_file|write_file|edit_file",
+                    "hooks": [
+                        [
+                            "type": "command",
+                            "command": command,
+                            "timeout": 10,
+                            "_ferret9": true,
+                        ],
+                    ],
+                ],
+            ],
+        ]
+        try writeJSONObject(doc, path: path)
+    }
+
+    private static func uninstallAntigravityPluginJSON(path: String) throws {
+        var doc = try readJSONObject(path: path)
+        doc.removeValue(forKey: "ferret9-guard")
+        try writeJSONObject(doc, path: path)
+    }
+
     private static func uninstallClaudeStyleJSON(path: String, eventKey: String) throws {
         var doc = try readJSONObject(path: path)
         guard var hooks = doc["hooks"] as? [String: Any],
@@ -307,8 +359,17 @@ public enum AgentGuardInstaller {
         "~/.aws" = "deny"
         "~/.ssh" = "deny"
         "~/.cloudflare" = "deny"
+        "~/.tccli" = "deny"
+        "~/.tcloud" = "deny"
         "~/.config/gh" = "deny"
+        "~/.config/glab-cli" = "deny"
+        "~/.docker/config.json" = "deny"
+        "~/.pgpass" = "deny"
+        "~/.my.cnf" = "deny"
+        "~/.npmrc" = "deny"
         "~/.ossutilconfig" = "deny"
+        "~/.feishu" = "deny"
+        "~/.redis" = "deny"
         "~/.netrc" = "deny"
 
         [[hooks.PreToolUse]]

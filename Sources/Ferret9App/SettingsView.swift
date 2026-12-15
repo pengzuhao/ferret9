@@ -8,6 +8,14 @@ enum SettingsSection: String, CaseIterable, Identifiable {
     case guardHooks = "AI Agent 防护"
     case backup = "加密备份与迁移"
     var id: String { rawValue }
+
+    func title(isEnglish: Bool) -> String {
+        switch self {
+        case .service: return isEnglish ? "Service & Security" : "服务与安全"
+        case .guardHooks: return isEnglish ? "AI Agent Guard" : "AI Agent 防护"
+        case .backup: return isEnglish ? "Encrypted Backup" : "加密备份与迁移"
+        }
+    }
 }
 
 @MainActor
@@ -38,7 +46,7 @@ struct SettingsView: View {
                         model.section = tab
                         model.feedback = ""
                     } label: {
-                        Text(tab.rawValue)
+                        Text(tab.title(isEnglish: state.isEnglish))
                             .font(.system(size: 12, weight: active ? .semibold : .regular))
                             .foregroundStyle(active ? .primary : .secondary)
                             .padding(.horizontal, 12)
@@ -89,11 +97,11 @@ struct SettingsView: View {
 
             Divider()
             HStack {
-                Text("100% 本地运行 · 零遥测 · 零第三方依赖")
+                Text(state.t("100% 本地运行 · 零遥测 · 零第三方依赖", "100% Local · Zero Telemetry · Zero External Dependencies"))
                     .font(.caption)
                     .foregroundStyle(.secondary)
                 Spacer()
-                Button("完成") {
+                Button(state.t("完成", "Done")) {
                     state.showSettingsSheet = false
                 }
                 .keyboardShortcut(.cancelAction)
@@ -101,8 +109,12 @@ struct SettingsView: View {
             .padding(.horizontal, 18)
             .padding(.vertical, 12)
         }
-        .frame(width: 640, height: 500)
+        .frame(width: 640, height: 520)
         .onAppear {
+            if state.openSettingsSectionRaw == "guardHooks" {
+                model.section = .guardHooks
+                state.openSettingsSectionRaw = ""
+            }
             state.refreshAgentGuards()
         }
     }
@@ -110,9 +122,9 @@ struct SettingsView: View {
     private var header: some View {
         HStack {
             VStack(alignment: .leading, spacing: 2) {
-                Text("Ferret9 设置")
+                Text(state.t("Ferret9 设置", "Ferret9 Settings"))
                     .font(.headline)
-                Text("管理后台代发服务、AI Agent 防护 Hook 与跨机加密备份")
+                Text(state.t("管理界面语言、后台代发服务、AI Agent 防护 Hook 与跨机加密备份", "Manage language, daemon service, Agent Guard hooks, and encrypted backups"))
                     .font(.caption)
                     .foregroundStyle(.secondary)
             }
@@ -134,7 +146,31 @@ struct SettingsView: View {
 
     private var serviceSection: some View {
         VStack(alignment: .leading, spacing: 14) {
-            settingsCard(title: "后台代发服务（ferret9d）") {
+            settingsCard(title: state.t("界面语言与开箱引导 / Language & Onboarding", "Language & Onboarding")) {
+                HStack(spacing: 12) {
+                    Text(state.t("界面语言", "UI Language"))
+                        .font(.system(size: 13))
+                    Picker("", selection: $state.language) {
+                        ForEach(AppLanguage.allCases) { lang in
+                            Text(lang.label).tag(lang)
+                        }
+                    }
+                    .labelsHidden()
+                    .frame(width: 190)
+
+                    Spacer()
+
+                    Button {
+                        state.showSettingsSheet = false
+                        state.openOnboarding()
+                    } label: {
+                        Label(state.t("重新扫描并导入本机凭据…", "Re-open Discovery Wizard…"), systemImage: "sparkles")
+                    }
+                    .buttonStyle(.bordered)
+                }
+            }
+
+            settingsCard(title: state.t("后台代发服务（ferret9d）", "Daemon Service (ferret9d)")) {
                 if let st = state.daemonStatus {
                     infoRow("状态", "在线 · v\(st.version)（\(st.mode.rawValue) 模式）", tint: .green)
                     infoRow("Vault", st.vaultPath)
@@ -152,7 +188,7 @@ struct SettingsView: View {
                             return "用户态后台服务已启动并就绪"
                         }
                     } label: {
-                        Label(state.daemonStatus == nil ? "一键启动服务（免 sudo）" : "重启用户态服务", systemImage: "bolt.fill")
+                        Label(state.daemonStatus == nil ? state.t("一键启动服务（免 sudo）", "Start Service (No sudo)") : state.t("重启用户态服务", "Restart User Service"), systemImage: "bolt.fill")
                     }
                     .buttonStyle(.borderedProminent)
                     .tint(.orange)
@@ -163,15 +199,15 @@ struct SettingsView: View {
                         try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
                         NSWorkspace.shared.open(dir)
                     } label: {
-                        Label("自定义 Provider 目录", systemImage: "folder")
+                        Label(state.t("自定义 Provider 目录", "Custom Providers Folder"), systemImage: "folder")
                     }
                     .buttonStyle(.bordered)
                 }
                 .padding(.top, 4)
             }
 
-            settingsCard(title: "安全与审批边界") {
-                Toggle("批准操作、高敏探活与导出备份时要求 Touch ID / 本机身份验证", isOn: $state.requireBiometricForApprovals)
+            settingsCard(title: state.t("安全与审批边界", "Security & Approval Firewall")) {
+                Toggle(state.t("批准操作、高敏探活与导出备份时要求 Touch ID / 本机身份验证", "Require Touch ID / local authentication for approvals, probes & backups"), isOn: $state.requireBiometricForApprovals)
                     .font(.system(size: 13))
 
                 Divider()
@@ -193,14 +229,14 @@ struct SettingsView: View {
         VStack(alignment: .leading, spacing: 12) {
             HStack {
                 VStack(alignment: .leading, spacing: 2) {
-                    Text("原生 Swift PreToolUse 防护（~3ms，无需 Python）")
+                    Text(state.t("原生 Swift PreToolUse 防护（~3ms，无需 Python）", "Native Swift PreToolUse Guard (~3ms, Zero Python)"))
                         .font(.system(size: 13, weight: .semibold))
-                    Text("拦截 AI Agent 直读 ~/.ferret9 / ~/.kube / ~/.aws / ~/.ssh 及危险管理子命令")
+                    Text(state.t("拦截 AI Agent 直读 ~/.ferret9 / ~/.kube / ~/.aws / ~/.ssh 等凭据文件及危险管理子命令", "Blocks AI agents from reading credential dotfiles or bypassing ferret9"))
                         .font(.caption)
                         .foregroundStyle(.secondary)
                 }
                 Spacer()
-                Button("一键启用全部已检测") {
+                Button(state.t("一键启用全部已检测", "Install All Detected")) {
                     runSettingsTask {
                         let updated = try AgentGuardInstaller.installDetected()
                         state.refreshAgentGuards()
