@@ -103,14 +103,38 @@ public final class BLEProximityManager: @unchecked Sendable {
         let btProvider = bluetoothStateProvider
         let scanProvider = scanningStateProvider
         let cfg = state.config
-        let devices = state.devices
+        let formatter = ISO8601DateFormatter()
+        let devices: [BLEBoundDevice] = state.devices.map { dev in
+            var copy = dev
+            if let seenStr = dev.lastSeenAt, let seenDate = formatter.date(from: seenStr) {
+                let inRange = now.timeIntervalSince(seenDate) <= Double(cfg.lockTimeoutSeconds)
+                copy.reachable = inRange
+                if !inRange {
+                    copy.connected = false
+                }
+            } else {
+                copy.reachable = false
+                copy.connected = false
+            }
+            return copy
+        }
         let lockInfo = computeLockLocked(now: now)
         pruneDiscoveredLocked(now: now)
         let boundIDs = Set(devices.map(\.id))
         let discovered = discoveredCache.values
             .map { entry -> BLEObservedDevice in
                 var item = entry.device
-                item.bound = boundIDs.contains(item.id) || devices.contains(where: { Self.matches(bound: $0, observed: item) })
+                if let matched = devices.first(where: { $0.id == item.id || Self.matches(bound: $0, observed: item) }) {
+                    item.bound = true
+                    item.reachable = matched.reachable
+                    item.connected = matched.connected
+                    if let r = matched.lastRSSI { item.rssi = r }
+                } else {
+                    item.bound = boundIDs.contains(item.id)
+                    if now.timeIntervalSince(entry.observedAt) > Double(cfg.lockTimeoutSeconds) {
+                        item.reachable = false
+                    }
+                }
                 return item
             }
             .sorted { lhs, rhs in

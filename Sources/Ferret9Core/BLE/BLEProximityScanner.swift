@@ -13,6 +13,7 @@ import IOBluetooth
 public final class BLEProximityScanner: NSObject, CBCentralManagerDelegate, IOBluetoothDeviceInquiryDelegate, @unchecked Sendable {
     private let manager: BLEProximityManager
     private let queue = DispatchQueue(label: "com.ferret9.ble-proximity-scanner")
+    private let classicProbeQueue = DispatchQueue(label: "com.ferret9.classic-acl-probe")
     private let lock = NSLock()
 
     private var central: CBCentralManager?
@@ -48,6 +49,8 @@ public final class BLEProximityScanner: NSObject, CBCentralManagerDelegate, IOBl
                 self.ensureActive()
                 if self.manager.boundClassicAddresses().isEmpty {
                     self.startClassicInquiry(durationSeconds: 10)
+                } else {
+                    self.pingBoundClassicDevices()
                 }
             }
         }
@@ -86,7 +89,7 @@ public final class BLEProximityScanner: NSObject, CBCentralManagerDelegate, IOBl
     public func currentScanningState() -> Bool {
         lock.lock()
         let activeDiscovery = discoveryUntil.map { $0 > Date() } ?? false
-        let scanning = isScanningBLE || activeDiscovery || activeInquiry != nil
+        let scanning = activeDiscovery || activeInquiry != nil
         lock.unlock()
         return scanning
     }
@@ -180,7 +183,7 @@ public final class BLEProximityScanner: NSObject, CBCentralManagerDelegate, IOBl
 
         if shouldRun {
             pollPairedDevices()
-            if enabled && tick % 2 == 0 {
+            if enabled && tick % 3 == 0 {
                 pingBoundClassicDevices()
             }
         } else {
@@ -283,16 +286,16 @@ public final class BLEProximityScanner: NSObject, CBCentralManagerDelegate, IOBl
         manager.recordScanSightings(sightings)
     }
 
-    /// Issues silent HCI baseband `remoteNameRequest` pings to bound Classic/Paired devices
-    /// so locked/disconnected Android & iPhone phones stay accurately detected with zero phone popups.
+    /// Performs a zero-auth baseband ACL probe (`openConnection(..., authenticationRequired: false)`)
+    /// on a dedicated background queue to measure real live RSSI for bound Classic/Paired phones
+    /// even while locked & undiscoverable, then immediately closes the temporary ACL link.
     private func pingBoundClassicDevices() {
         let bound = manager.boundClassicAddresses()
         guard !bound.isEmpty else { return }
 
         let now = Date()
         lock.lock()
-        // Drop stale in-flight entries older than 15s in case a callback never returned.
-        inFlightPings = inFlightPings.filter { now.timeIntervalSince($0.value) < 15 }
+        inFlightPings = inFlightPings.filter { now.timeIntervalSince($0.value) < 30 }
         let btState = cachedBTState
         lock.unlock()
 
@@ -309,22 +312,29 @@ public final class BLEProximityScanner: NSObject, CBCentralManagerDelegate, IOBl
             lock.unlock()
 
             let addr = entry.address
-            runOnBluetoothRunLoop { [weak self] in
-                guard let self, let dev = IOBluetoothDevice(addressString: addr) else {
-                    self?.clearInFlight(addrLower)
-                    return
-                }
-                if dev.isConnected() {
+            classicProbeQueue.async { [weak self] in
+                guard let self else { return }
+                defer { self.clearInFlight(addrLower) }
+                guard let dev = IOBluetoothDevice(addressString: addr) else { return }
+
+                let wasConnected = dev.isConnected()
+                if wasConnected {
                     let raw = Int(dev.rawRSSI())
                     let rssi: Int? = (raw != 127 && raw < 0) ? raw : nil
-                    self.clearInFlight(addrLower)
                     self.recordClassicDevice(dev, rssiOverride: rssi, reachable: true)
                     return
                 }
-                // 3200 slots * 0.625 ms = 2.0 seconds HCI Page Timeout; silent baseband ping.
-                let rc = dev.remoteNameRequest(self, withPageTimeout: 3200)
-                if rc != kIOReturnSuccess {
-                    self.clearInFlight(addrLower)
+
+                // Zero-auth baseband ACL probe: returns kIOReturnSuccess + live RSSI when phone is nearby,
+                // returns timeout when out of range. Never prompts pairing or hijacks audio profiles.
+                let rc = dev.openConnection(nil, withPageTimeout: 2500, authenticationRequired: false)
+                if rc == kIOReturnSuccess || dev.isConnected() {
+                    let raw = Int(dev.rawRSSI())
+                    let rssi: Int? = (raw != 127 && raw < 0) ? raw : nil
+                    self.recordClassicDevice(dev, rssiOverride: rssi, reachable: true)
+                    _ = dev.closeConnection()
+                } else {
+                    self.recordClassicDevice(dev, rssiOverride: nil, reachable: false)
                 }
             }
         }
@@ -370,20 +380,6 @@ public final class BLEProximityScanner: NSObject, CBCentralManagerDelegate, IOBl
         manager.recordScanSightings([obs])
     }
 
-    // MARK: - IOBluetoothDevice remoteNameRequest callback
-
-    @objc public func remoteNameRequestComplete(_ device: IOBluetoothDevice, status: IOReturn) {
-        let addrLower = (device.addressString ?? "").trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-        if !addrLower.isEmpty {
-            clearInFlight(addrLower)
-        }
-        if status == kIOReturnSuccess {
-            recordClassicDevice(device, reachable: true)
-        } else {
-            recordClassicDevice(device, rssiOverride: nil, reachable: false)
-        }
-    }
-
     // MARK: - IOBluetoothDeviceInquiryDelegate
 
     public func deviceInquiryDeviceFound(_ sender: IOBluetoothDeviceInquiry!, device: IOBluetoothDevice!) {
@@ -418,6 +414,9 @@ public final class BLEProximityScanner: NSObject, CBCentralManagerDelegate, IOBl
 
         if central.state == .poweredOn {
             startScanIfNeeded(central: central)
+            if manager.isEnabled {
+                pingBoundClassicDevices()
+            }
         } else {
             lock.lock()
             let wasScanning = isScanningBLE
