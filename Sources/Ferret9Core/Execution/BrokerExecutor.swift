@@ -149,11 +149,15 @@ public enum BrokerExecutor {
                 try SecureFile.ensurePrivateDirectory(dir, mode: 0o700)
                 tempDirURL = dir
                 let cfgURL = dir.appendingPathComponent("config.json")
-                try SecureFile.writePrivateAtomic(Data(plan.tempFileBody.utf8), to: cfgURL)
+                var cfgData = Data(plan.tempFileBody.utf8)
+                defer { SecureMemory.zeroize(&cfgData) }
+                try SecureFile.writePrivateAtomic(cfgData, to: cfgURL)
                 tempURL = cfgURL
                 tempPath = dir.path
             } else if plan.needsTempFile {
-                let created = try SecureFile.createTempFile(prefix: "ferret9-exec", data: Data(plan.tempFileBody.utf8))
+                var tmpData = Data(plan.tempFileBody.utf8)
+                defer { SecureMemory.zeroize(&tmpData) }
+                let created = try SecureFile.createTempFile(prefix: "ferret9-exec", data: tmpData)
                 tempURL = created
                 tempPath = created.path
             } else {

@@ -93,25 +93,39 @@ See the complete format & official path reference in [docs/credential-formats.md
 
 ## Quick Start
 
-### 1. Build & Package (or install from Release)
+### 1. Install (One Command — No `git clone` Needed)
+
+**Option A — One-Command Install (Recommended)**
+
+Downloads the latest Universal 2 release (`Apple Silicon` + `Intel`), verifies `SHA256SUMS.txt`, installs `Ferret9.app` and `ferret9` / `ferret9d` CLIs, and starts the user daemon:
 
 ```bash
-git clone https://github.com/<owner>/Ferret9.git
-cd Ferret9
+curl -fsSL https://raw.githubusercontent.com/pengzuhao/ferret9/main/install.sh | bash
+```
+
+**Option B — Download Installer from [GitHub Releases](https://github.com/pengzuhao/ferret9/releases/latest)**
+
+- **`Ferret9-<version>.pkg`** — All-in-one macOS Universal 2 installer (`/Applications/Ferret9.app` + `/usr/local/bin/ferret9` + `/usr/local/bin/ferret9d`), then run `ferret9 daemon install`.
+- **`Ferret9-<version>-macos.zip`** — Standalone `Ferret9.app` bundle (drag to `/Applications`; includes CLI & daemon inside `Contents/Resources/bin/`).
+- **`SHA256SUMS.txt`** — Checksums for verification.
+
+<details>
+<summary>Build from Source (For Contributors)</summary>
+
+```bash
+git clone https://github.com/pengzuhao/ferret9.git
+cd ferret9
 bash scripts/test.sh
 bash scripts/package.sh
 ```
 
-Install the built app and CLIs:
-- Drag `/tmp/Ferret9.app` (or `build/Ferret9.app`) to `/Applications/`.
-- Install `/usr/local/bin/ferret9` and `/usr/local/bin/ferret9d` (packaged automatically in `/tmp/Ferret9-*.pkg`, or copy from `build/bin/`).
+</details>
 
-### 2. Start Daemon & Run Onboarding
+### 2. Onboarding & Enable Agent Guard
 
 ```bash
-ferret9 daemon install
-ferret9 doctor
 open -a Ferret9
+ferret9 doctor
 ```
 
 Inside **Ferret9.app**:

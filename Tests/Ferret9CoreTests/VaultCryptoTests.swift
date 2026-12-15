@@ -143,4 +143,29 @@ struct VaultCryptoTests {
         let report3 = try VaultBackup.restore(data: archive, passphrase: "correct-horse-battery", into: dstVault, overwrite: true)
         #expect(report3.overwritten == 1)
     }
+
+    @Test("SecureMemory zeroizes sensitive buffers and ProcessHardening disables core dumps")
+    func memoryAndProcessHardening() throws {
+        var sensitive = Data("top-secret-token-buffer-123456".utf8)
+        #expect(!sensitive.isEmpty)
+        SecureMemory.zeroize(&sensitive)
+        #expect(sensitive.isEmpty)
+
+        var out: String = ""
+        var transient = Data("ephemeral-key-material".utf8)
+        out = SecureMemory.withZeroized(&transient) { buf in
+            String(decoding: buf, as: UTF8.self)
+        }
+        #expect(out == "ephemeral-key-material")
+        #expect(transient.isEmpty)
+
+        #expect(ProcessHardening.disableCoreDumps())
+        #expect(ProcessHardening.isCoreDumpDisabled())
+
+        let url = tempVaultURL()
+        defer { try? FileManager.default.removeItem(at: url.deletingLastPathComponent()) }
+        let vault = EncryptedVault(fileURL: url, keyProvider: InMemoryKeyProvider())
+        #expect(vault.isZeroResident)
+        #expect(vault.keySealBackend == "in-memory")
+    }
 }

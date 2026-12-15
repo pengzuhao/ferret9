@@ -7,7 +7,7 @@ on:
 
 jobs:
   test:
-    runs-on: macos-14
+    runs-on: macos-15
     steps:
       - uses: actions/checkout@v5
 
@@ -17,10 +17,10 @@ jobs:
       - name: Build release binaries
         run: bash scripts/build.sh build/bin
 
-      - name: Verify guard scripts across agent adapters
+      - name: Verify guard scripts across 11 agent adapters
         run: |
           set -euo pipefail
-          for agent in cursor claude codex hermes trae copilot qoder lingma codebuddy kimi; do
+          for agent in cursor claude antigravity codex hermes trae copilot qoder lingma codebuddy kimi; do
             echo "Checking guard adapter: $agent"
             python3 scripts/check-guard.py "$agent" scripts/guard.py
           done

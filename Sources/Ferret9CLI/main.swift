@@ -95,6 +95,12 @@ func runDoctor(socketPath: String) -> Int32 {
         if res.ok, let st = res.status {
             print("[OK] 服务在线：v\(st.version)（模式：\(st.mode.rawValue)）")
             print("[OK] 加密 Vault：\(st.vaultPath)（已纳管 \(st.credentialCount) 条，自定义 Provider \(st.customProviderCount) 个）")
+            if let sp = st.securityPosture {
+                print("[\(sp.zeroResidentMemory ? "OK" : "INFO")] 内存保护：\(sp.zeroResidentMemory ? "按需解密 + memset_s 用完即擦（零常驻明文）" : "未启用")")
+                print("[\(sp.coreDumpsDisabled && sp.antiAttachEnabled ? "OK" : "INFO")] 进程防劫持：RLIMIT_CORE=0=\(sp.coreDumpsDisabled ? "开启" : "关闭"), PT_DENY_ATTACH=\(sp.antiAttachEnabled ? "开启" : "关闭")")
+                print("[\(sp.hardenedRuntime ? "OK" : "INFO")] Hardened Runtime（防 DYLD 注入）：\(sp.hardenedRuntime ? "已开启" : "未签名本地构建（正式发布版开启）")")
+                print("[OK] 主密钥封装后端：\(sp.keySealBackend)")
+            }
             if st.pendingApprovalCount > 0 {
                 print("[INFO] 当前有 \(st.pendingApprovalCount) 条待审批操作")
             }

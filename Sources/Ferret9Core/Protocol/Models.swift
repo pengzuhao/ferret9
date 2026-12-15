@@ -267,6 +267,28 @@ public struct PendingApproval: Codable, Equatable, Identifiable, Sendable {
     }
 }
 
+public struct SecurityPosture: Codable, Equatable, Sendable {
+    public var zeroResidentMemory: Bool
+    public var coreDumpsDisabled: Bool
+    public var antiAttachEnabled: Bool
+    public var hardenedRuntime: Bool
+    public var keySealBackend: String
+
+    public init(
+        zeroResidentMemory: Bool,
+        coreDumpsDisabled: Bool,
+        antiAttachEnabled: Bool,
+        hardenedRuntime: Bool,
+        keySealBackend: String
+    ) {
+        self.zeroResidentMemory = zeroResidentMemory
+        self.coreDumpsDisabled = coreDumpsDisabled
+        self.antiAttachEnabled = antiAttachEnabled
+        self.hardenedRuntime = hardenedRuntime
+        self.keySealBackend = keySealBackend
+    }
+}
+
 public struct DaemonStatus: Codable, Equatable, Sendable {
     public var version: String
     public var mode: DaemonMode
@@ -275,6 +297,7 @@ public struct DaemonStatus: Codable, Equatable, Sendable {
     public var credentialCount: Int
     public var pendingApprovalCount: Int
     public var customProviderCount: Int
+    public var securityPosture: SecurityPosture?
 
     public init(
         version: String,
@@ -283,7 +306,8 @@ public struct DaemonStatus: Codable, Equatable, Sendable {
         socketPath: String,
         credentialCount: Int,
         pendingApprovalCount: Int,
-        customProviderCount: Int
+        customProviderCount: Int,
+        securityPosture: SecurityPosture? = nil
     ) {
         self.version = version
         self.mode = mode
@@ -292,6 +316,7 @@ public struct DaemonStatus: Codable, Equatable, Sendable {
         self.credentialCount = credentialCount
         self.pendingApprovalCount = pendingApprovalCount
         self.customProviderCount = customProviderCount
+        self.securityPosture = securityPosture
     }
 }
 

@@ -93,25 +93,39 @@ Ferret9 v2.0 采用两层可扩展适配器架构：**15 个原生 CLI 代发器
 
 ## 快速上手
 
-### 1. 编译与安装
+### 1. 一键安装（无需 `git clone` 与本地编译）
+
+**方式 A — 一键脚本安装（推荐）**
+
+自动下载最新 Universal 2 发布包（支持 `Apple Silicon` 与 `Intel`）、校验 `SHA256SUMS.txt`、安装 `Ferret9.app` 与 `ferret9` / `ferret9d` 并启动用户态守护进程：
 
 ```bash
-git clone https://github.com/<owner>/Ferret9.git
-cd Ferret9
+curl -fsSL https://raw.githubusercontent.com/pengzuhao/ferret9/main/install.sh | bash
+```
+
+**方式 B — 从 [GitHub Releases](https://github.com/pengzuhao/ferret9/releases/latest) 直接下载安装包**
+
+- **`Ferret9-<version>.pkg`** — 开箱即用全量 macOS Universal 2 安装包（同时安装 `/Applications/Ferret9.app`、`/usr/local/bin/ferret9` 和 `/usr/local/bin/ferret9d`），装完运行 `ferret9 daemon install` 即可。
+- **`Ferret9-<version>-macos.zip`** — 独立 `Ferret9.app` 应用包（拖入 `/Applications` 即可，内部 `Contents/Resources/bin/` 自带 CLI 与 Daemon）。
+- **`SHA256SUMS.txt`** — 发布产物 SHA-256 校验文件。
+
+<details>
+<summary>从源码编译（仅开发者参考）</summary>
+
+```bash
+git clone https://github.com/pengzuhao/ferret9.git
+cd ferret9
 bash scripts/test.sh
 bash scripts/package.sh
 ```
 
-安装产物：
-- 将 `/tmp/Ferret9.app`（或 `build/Ferret9.app`）拖入 `/Applications/`。
-- 通过生成的 `/tmp/Ferret9-*.pkg` 安装系统组件，或将 `build/bin/ferret9`、`build/bin/ferret9d` 复制到 `/usr/local/bin/`。
+</details>
 
-### 2. 启动守护进程并完成开箱引导
+### 2. 打开应用并启用 Agent 防护
 
 ```bash
-ferret9 daemon install
-ferret9 doctor
 open -a Ferret9
+ferret9 doctor
 ```
 
 在 **Ferret9.app** 中：

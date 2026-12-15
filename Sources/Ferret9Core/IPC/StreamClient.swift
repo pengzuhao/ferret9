@@ -140,6 +140,13 @@ public final class BrokerRouter: @unchecked Sendable {
                 return Response(ok: true, message: "ok", version: Ferret9Paths.version)
 
             case .status:
+                let posture = SecurityPosture(
+                    zeroResidentMemory: vault.isZeroResident,
+                    coreDumpsDisabled: ProcessHardening.isCoreDumpDisabled(),
+                    antiAttachEnabled: ProcessHardening.isAntiAttachEnabled,
+                    hardenedRuntime: ProcessHardening.hasHardenedRuntime(),
+                    keySealBackend: vault.keySealBackend
+                )
                 let st = DaemonStatus(
                     version: Ferret9Paths.version,
                     mode: mode,
@@ -147,7 +154,8 @@ public final class BrokerRouter: @unchecked Sendable {
                     socketPath: socketPath,
                     credentialCount: (try? vault.count()) ?? 0,
                     pendingApprovalCount: approvalGate.pendingCount(),
-                    customProviderCount: registry.customCount
+                    customProviderCount: registry.customCount,
+                    securityPosture: posture
                 )
                 return Response(ok: true, message: "ok", version: Ferret9Paths.version, status: st)
 

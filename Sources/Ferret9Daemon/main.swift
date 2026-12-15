@@ -69,6 +69,8 @@ Darwin.signal(SIGTERM) { _ in
     Darwin._exit(0)
 }
 
+let processHardening = ProcessHardening.hardenDaemonProcess()
+
 let opts = DaemonOptions.parse(Array(CommandLine.arguments.dropFirst()))
 
 do {
@@ -100,7 +102,7 @@ do {
     let listener = try openListener(opts.socketPath, mode: opts.mode)
     let workerLimit = DispatchSemaphore(value: 32)
 
-    logger.notice("ferret9d v\(Ferret9Paths.version, privacy: .public) mode=\(opts.mode.rawValue, privacy: .public) socket=\(opts.socketPath, privacy: .public)")
+    logger.notice("ferret9d v\(Ferret9Paths.version, privacy: .public) mode=\(opts.mode.rawValue, privacy: .public) socket=\(opts.socketPath, privacy: .public) coreDumpsDisabled=\(processHardening.coreDumpsDisabled) antiAttach=\(processHardening.antiAttachEnabled) hardenedRuntime=\(ProcessHardening.hasHardenedRuntime())")
     fputs("ferret9d listening \(opts.socketPath) (mode=\(opts.mode.rawValue))\n", stderr)
 
     while true {

@@ -1,51 +1,54 @@
 name: Release
 
 on:
+  push:
+    tags:
+      - 'v*'
   workflow_dispatch:
     inputs:
       tag:
-        description: 要发布的 tag，例如 v2.0.0
+        description: Tag to release (e.g. v2.0.0)
         required: true
         type: string
       universal:
-        description: 构建 Universal 2 二进制（arm64 + x86_64）
+        description: Build Universal 2 binary (arm64 + x86_64)
         required: false
         default: true
         type: boolean
 
 jobs:
   release:
-    runs-on: macos-14
+    runs-on: macos-15
     permissions:
       contents: write
     steps:
       - uses: actions/checkout@v5
 
-      - name: 校验版本号与 tag 一致
+      - name: Verify version matches tag
         env:
-          TAG: ${{ inputs.tag }}
+          TAG: ${{ github.event_name == 'push' && github.ref_name || inputs.tag }}
         run: |
           set -euo pipefail
           case "$TAG" in
             v[0-9]*.[0-9]*.[0-9]*) ;;
-            *) echo "tag 必须是 v主.次.修订" >&2; exit 1 ;;
+            *) echo "Tag must match vMAJOR.MINOR.PATCH" >&2; exit 1 ;;
           esac
           want="${TAG#v}"
           got="$(sed -n 's/.*static let version = "\([^"]*\)".*/\1/p' Sources/Ferret9Core/Protocol/Paths.swift)"
           if [[ "$got" != "$want" ]]; then
-            echo "Paths.swift 里的版本是 $got，tag 是 $want" >&2
+            echo "Paths.swift version is $got, tag is $want" >&2
             exit 1
           fi
 
-      - name: 运行全量安全测试
+      - name: Run full test suite
         run: |
           set -euo pipefail
           bash scripts/test.sh
 
-      - name: 构建 Universal 二进制并打包
+      - name: Build Universal binaries and release packages
         env:
-          TAG: ${{ inputs.tag }}
-          FERRET9_UNIVERSAL: ${{ inputs.universal && '1' || '0' }}
+          TAG: ${{ github.event_name == 'push' && github.ref_name || inputs.tag }}
+          FERRET9_UNIVERSAL: ${{ github.event_name == 'push' && '1' || (inputs.universal && '1' || '0') }}
           FERRET9_SKIP_TESTS: "1"
           DEVELOPER_ID_APP: ${{ secrets.DEVELOPER_ID_APP }}
           DEVELOPER_ID_INSTALLER: ${{ secrets.DEVELOPER_ID_INSTALLER }}
@@ -58,18 +61,41 @@ jobs:
               -e "s/sha256 :no_check.*/sha256 \"$ZIP_SHA\"/" \
               packaging/homebrew/ferret9.rb > "$RUNNER_TEMP/ferret9.rb"
 
-      - name: 发布 GitHub Release
+      - name: Publish GitHub Release
         env:
           GH_TOKEN: ${{ github.token }}
-          TAG: ${{ inputs.tag }}
+          TAG: ${{ github.event_name == 'push' && github.ref_name || inputs.tag }}
         run: |
           set -euo pipefail
           ver="${TAG#v}"
-          gh release create "$TAG" \
-            --repo "$GITHUB_REPOSITORY" \
-            --title "Ferret9 $TAG" \
-            --notes "macOS Universal 2 App、CLI/Daemon 安装包与 SHA-256 校验文件。100% 本地运行、零遥测、零第三方依赖。" \
-            "$RUNNER_TEMP/Ferret9-$ver.pkg" \
-            "$RUNNER_TEMP/Ferret9-$ver-macos.zip" \
-            "$RUNNER_TEMP/SHA256SUMS.txt" \
-            "$RUNNER_TEMP/ferret9.rb"
+          cat > "$RUNNER_TEMP/release-notes.md" <<EOF
+          ## One-Command Install (macOS 14+, Universal 2)
+
+          \`\`\`bash
+          curl -fsSL https://raw.githubusercontent.com/pengzuhao/ferret9/main/install.sh | bash
+          \`\`\`
+
+          ## Downloads
+          - **\`Ferret9-$ver.pkg\`** — All-in-one macOS installer (\`Ferret9.app\` + \`ferret9\` CLI + \`ferret9d\` daemon).
+          - **\`Ferret9-$ver-macos.zip\`** — Standalone \`Ferret9.app\` bundle (CLI/Daemon embedded inside).
+          - **\`SHA256SUMS.txt\`** — SHA-256 verification checksums.
+          - **\`ferret9.rb\`** — Homebrew Cask formula.
+
+          100% local execution, zero telemetry, zero external dependencies.
+          EOF
+          if gh release view "$TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            gh release upload "$TAG" --repo "$GITHUB_REPOSITORY" --clobber \
+              "$RUNNER_TEMP/Ferret9-$ver.pkg" \
+              "$RUNNER_TEMP/Ferret9-$ver-macos.zip" \
+              "$RUNNER_TEMP/SHA256SUMS.txt" \
+              "$RUNNER_TEMP/ferret9.rb"
+          else
+            gh release create "$TAG" \
+              --repo "$GITHUB_REPOSITORY" \
+              --title "Ferret9 $TAG" \
+              --notes-file "$RUNNER_TEMP/release-notes.md" \
+              "$RUNNER_TEMP/Ferret9-$ver.pkg" \
+              "$RUNNER_TEMP/Ferret9-$ver-macos.zip" \
+              "$RUNNER_TEMP/SHA256SUMS.txt" \
+              "$RUNNER_TEMP/ferret9.rb"
+          fi

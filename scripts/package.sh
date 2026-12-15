@@ -54,13 +54,26 @@ cp "$BIN/ferret9-cli" "$STAGE/payload/usr/local/bin/ferret9"
 cp "$BIN/ferret9d" "$STAGE/payload/usr/local/bin/ferret9d"
 chmod 755 "$STAGE/payload/usr/local/bin/ferret9" "$STAGE/payload/usr/local/bin/ferret9d"
 
+SIGN_ID="${DEVELOPER_ID_APP:--}"
+SIGN_ARGS=(--force --options runtime --sign "$SIGN_ID")
 if [[ -n "${DEVELOPER_ID_APP:-}" ]]; then
-  codesign --force --options runtime --timestamp --sign "$DEVELOPER_ID_APP" --identifier com.ferret9.cli "$STAGE/payload/usr/local/bin/ferret9"
-  codesign --force --options runtime --timestamp --sign "$DEVELOPER_ID_APP" --identifier com.ferret9.daemon "$STAGE/payload/usr/local/bin/ferret9d"
-  codesign --force --options runtime --timestamp --sign "$DEVELOPER_ID_APP" --identifier com.ferret9.cli "$APP/Contents/Resources/bin/ferret9"
-  codesign --force --options runtime --timestamp --sign "$DEVELOPER_ID_APP" --identifier com.ferret9.daemon "$APP/Contents/Resources/bin/ferret9d"
-  codesign --force --options runtime --timestamp --sign "$DEVELOPER_ID_APP" --identifier com.ferret9.app "$APP"
+  SIGN_ARGS+=(--timestamp)
 fi
+ENT_DAEMON="$ROOT/packaging/entitlements/ferret9d.entitlements"
+ENT_APP="$ROOT/packaging/entitlements/Ferret9App.entitlements"
+DAEMON_ENT_ARGS=()
+APP_ENT_ARGS=()
+[[ -f "$ENT_DAEMON" ]] && DAEMON_ENT_ARGS=(--entitlements "$ENT_DAEMON")
+[[ -f "$ENT_APP" ]] && APP_ENT_ARGS=(--entitlements "$ENT_APP")
+
+codesign "${SIGN_ARGS[@]}" --identifier com.ferret9.cli "$STAGE/payload/usr/local/bin/ferret9"
+codesign "${SIGN_ARGS[@]}" "${DAEMON_ENT_ARGS[@]}" --identifier com.ferret9.daemon "$STAGE/payload/usr/local/bin/ferret9d"
+codesign "${SIGN_ARGS[@]}" --identifier com.ferret9.cli "$APP/Contents/Resources/bin/ferret9"
+codesign "${SIGN_ARGS[@]}" "${DAEMON_ENT_ARGS[@]}" --identifier com.ferret9.daemon "$APP/Contents/Resources/bin/ferret9d"
+codesign "${SIGN_ARGS[@]}" "${APP_ENT_ARGS[@]}" --identifier com.ferret9.app "$APP"
+
+mkdir -p "$STAGE/payload/Applications"
+ditto "$APP" "$STAGE/payload/Applications/Ferret9.app"
 
 OUT="${1:-/tmp/Ferret9-$VER.pkg}"
 OUT_DIR="$(dirname "$OUT")"

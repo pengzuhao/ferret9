@@ -48,8 +48,8 @@ Ferret9 v2 runs as a **per-user LaunchAgent (`com.ferret9.agent`)** and stores a
 
 | Path | Mode | Contents |
 |---|---|---|
-| `~/.ferret9/vault.enc` | `0600` | AES-256-GCM encrypted credential store (metadata, fields, secret strings) |
-| macOS Keychain (`KeychainSeal`) | Keychain | AES-256 master key sealing `vault.enc` |
+| `~/.ferret9/vault.f9v` | `0600` | AES-256-GCM encrypted credential store (zero-resident on-demand decryption) |
+| Secure Enclave / Keychain / `.master.key` | Hardware / `0600` | 3-tier sealing for the 256-bit vault master key (Secure Enclave ECIES → Keychain → `0600` keyfile) |
 | `~/.ferret9/ferret9d.sock` | `0600` | Unix domain socket for CLI / MCP / App IPC |
 | `~/.ferret9/audit/YYYY-MM-DD.jsonl` | `0600` | Daily append-only execution audit log (all vault secrets redacted) |
 | `~/.config/ferret9/providers/*.yaml` | User | Optional declarative custom YAML provider definitions |
@@ -65,6 +65,7 @@ Ferret9 v2 runs as a **per-user LaunchAgent (`com.ferret9.agent`)** and stores a
 3. **Output Leak Interception (`Redactor`)**: `BrokerExecutor` inspects both `stdout` and `stderr` against all stored secrets across the vault plus run-specific minted credentials. Any leaked secret causes the entire output frame to be suppressed before reaching the caller.
 4. **Control Plane Lockdown**: Management requests (add, update, replace, delete, policy change, approve) are restricted to the GUI and rejected by both `AgentGuard` (`ferret9 add/approve/policy/guard` are blocked at PreToolUse) and daemon command rules.
 5. **Opt-In Local Scanner (`LocalCredentialScanner`)**: Scans 18 standard CLI paths strictly read-only, skips `*.pub` public keys and files > 512 KB, deduplicates via cryptographic fingerprint, flags already-imported entries, and leaves all original files untouched.
+6. **Zero-Resident Memory & OS Process Hardening (`ProcessHardening`, `EncryptedVault`)**: Plaintext credentials and the vault master key are never held resident in memory; `EncryptedVault` caches only non-secret `CredentialSummary` metadata, decrypts on demand per request, and wipes transient plaintext buffers via C11 `memset_s`. `ferret9d` enforces `RLIMIT_CORE = 0` (no core dumps), `PT_DENY_ATTACH` (anti-debugger attach), Hardened Runtime (`CS_RUNTIME`, no `get-task-allow` / `DYLD_INSERT_LIBRARIES`), and 3-tier key sealing (Apple Silicon Secure Enclave ECIES → macOS Keychain → `0600` keyfile fallback).
 
 ---
 
@@ -85,7 +86,7 @@ Sources/
 │   │                   LocalCredentialScanner.swift, NativeCLIProviders.swift,
 │   │                   OriginLookup.swift, Provider.swift, TextParser.swift
 │   └── Security/       ApprovalGate.swift, EncryptedVault.swift, KeychainSeal.swift,
-│                       Redactor.swift, SecureFile.swift, VaultBackup.swift
+│                       ProcessHardening.swift, Redactor.swift, SecureFile.swift, VaultBackup.swift
 ├── Ferret9Daemon/      main.swift
 ├── Ferret9CLI/         main.swift
 └── Ferret9App/         AppState.swift, Ferret9App.swift, L10n.swift,
