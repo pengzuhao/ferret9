@@ -47,7 +47,7 @@ EOF
     -Xlinker -rpath -Xlinker "$DEV_DIR/Library/Developer/usr/lib" \
     -plugin-path "$PLUGIN_DIR" \
     -parse-as-library \
-    -framework Security -framework Foundation -framework LocalAuthentication \
+    -framework Security -framework Foundation -framework LocalAuthentication -framework CoreBluetooth -framework IOBluetooth \
     "$ROOT"/Tests/Ferret9CoreTests/*.swift "$WORK/TestEntry.swift" \
     -o "$WORK/ferret9-tests"
 

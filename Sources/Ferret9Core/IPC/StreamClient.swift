@@ -85,6 +85,9 @@ public final class BrokerRouter: @unchecked Sendable {
     public let mode: DaemonMode
     public let socketPath: String
     public let peerTrust: PeerTrustPolicy
+    public let bleManager: BLEProximityManager?
+    public let bleScanTrigger: (@Sendable (Int) -> Void)?
+    public let adminAuthorizer: @Sendable (String?) throws -> Void
 
     public init(
         vault: EncryptedVault,
@@ -93,7 +96,10 @@ public final class BrokerRouter: @unchecked Sendable {
         registry: ProviderRegistry = .shared,
         mode: DaemonMode = .user,
         socketPath: String = Ferret9Paths.userSocket,
-        peerTrust: PeerTrustPolicy = .strictGUIOnly
+        peerTrust: PeerTrustPolicy = .strictGUIOnly,
+        bleManager: BLEProximityManager? = nil,
+        bleScanTrigger: (@Sendable (Int) -> Void)? = nil,
+        adminAuthorizer: @escaping @Sendable (String?) throws -> Void = { try AdminAuthorization.verifyExternalForm(base64: $0) }
     ) {
         self.vault = vault
         self.audit = audit
@@ -102,6 +108,9 @@ public final class BrokerRouter: @unchecked Sendable {
         self.mode = mode
         self.socketPath = socketPath
         self.peerTrust = peerTrust
+        self.bleManager = bleManager
+        self.bleScanTrigger = bleScanTrigger
+        self.adminAuthorizer = adminAuthorizer
     }
 
     private func requireTrustedGUI(peer: PeerIdentity?, credential: String, action: String) throws {
@@ -383,6 +392,101 @@ public final class BrokerRouter: @unchecked Sendable {
                 let msg = "恢复完成：新增 \(report.imported) 条，覆盖 \(report.overwritten) 条，跳过 \(report.skippedExisting) 条"
                 return Response(ok: true, message: msg, credentials: try vault.list(), backupImport: report)
 
+            case .bleStatus:
+                guard let bleManager else {
+                    throw Ferret9Error.unavailable("当前服务未启用蓝牙人走自动锁模块")
+                }
+                return Response(ok: true, message: "ok", bleStatus: bleManager.status())
+
+            case .bleScan(let duration):
+                try requireTrustedGUI(peer: peer, credential: "ble", action: "扫描附近蓝牙设备")
+                guard let bleManager else {
+                    throw Ferret9Error.unavailable("当前服务未启用蓝牙人走自动锁模块")
+                }
+                bleScanTrigger?(duration ?? 15)
+                return Response(ok: true, message: "正在扫描已配对与附近蓝牙设备…", bleStatus: bleManager.status())
+
+            case .bleConfigure(let enabled, let lockTimeoutSeconds, let rssiThreshold, let adminAuthB64):
+                try requireTrustedGUI(peer: peer, credential: "ble", action: "修改蓝牙人走自动锁设置")
+                guard let bleManager else {
+                    throw Ferret9Error.unavailable("当前服务未启用蓝牙人走自动锁模块")
+                }
+                let needsAdmin = bleManager.requiresAdminAuth(
+                    forEnabled: enabled,
+                    lockTimeoutSeconds: lockTimeoutSeconds,
+                    rssiThreshold: rssiThreshold
+                )
+                if needsAdmin {
+                    try adminAuthorizer(adminAuthB64)
+                }
+                let updated = try bleManager.configure(
+                    enabled: enabled,
+                    lockTimeoutSeconds: lockTimeoutSeconds,
+                    rssiThreshold: rssiThreshold
+                )
+                audit.append(AuditEntry(
+                    action: "ble-config",
+                    credential: "ble",
+                    command: "enabled=\(enabled.map(String.init) ?? "-") timeout=\(lockTimeoutSeconds.map(String.init) ?? "-") rssi=\(rssiThreshold.map(String.init) ?? "-") adminVerified=\(needsAdmin)",
+                    approvedByHuman: true,
+                    peerPID: peer?.pid,
+                    peerPath: peer?.executablePath
+                ))
+                return Response(ok: true, message: "蓝牙人走自动锁配置已更新", bleStatus: updated)
+
+            case .bleBindDevice(let device):
+                try requireTrustedGUI(peer: peer, credential: "ble", action: "绑定蓝牙设备")
+                guard let bleManager else {
+                    throw Ferret9Error.unavailable("当前服务未启用蓝牙人走自动锁模块")
+                }
+                let updated = try bleManager.bindDevice(device)
+                audit.append(AuditEntry(
+                    action: "ble-bind",
+                    credential: "ble",
+                    command: "device=\(device.name) id=\(device.id)",
+                    approvedByHuman: true,
+                    peerPID: peer?.pid,
+                    peerPath: peer?.executablePath
+                ))
+                return Response(ok: true, message: "已绑定蓝牙设备 \(device.name)", bleStatus: updated)
+
+            case .bleUnbindDevice(let deviceId, let adminAuthB64):
+                try requireTrustedGUI(peer: peer, credential: "ble", action: "解绑蓝牙设备")
+                guard let bleManager else {
+                    throw Ferret9Error.unavailable("当前服务未启用蓝牙人走自动锁模块")
+                }
+                let needsAdmin = bleManager.requiresAdminAuthForUnbind(deviceId: deviceId)
+                if needsAdmin {
+                    try adminAuthorizer(adminAuthB64)
+                }
+                let updated = try bleManager.unbindDevice(deviceId: deviceId)
+                audit.append(AuditEntry(
+                    action: "ble-unbind",
+                    credential: "ble",
+                    command: "deviceId=\(deviceId) adminVerified=\(needsAdmin)",
+                    approvedByHuman: true,
+                    peerPID: peer?.pid,
+                    peerPath: peer?.executablePath
+                ))
+                return Response(ok: true, message: "已解绑蓝牙设备", bleStatus: updated)
+
+            case .bleManualUnlock(let adminAuthB64):
+                try requireTrustedGUI(peer: peer, credential: "ble", action: "临时解除蓝牙人走自动锁")
+                guard let bleManager else {
+                    throw Ferret9Error.unavailable("当前服务未启用蓝牙人走自动锁模块")
+                }
+                try adminAuthorizer(adminAuthB64)
+                let updated = bleManager.manualUnlock()
+                audit.append(AuditEntry(
+                    action: "ble-unlock",
+                    credential: "ble",
+                    command: "manual-unlock adminVerified=true",
+                    approvedByHuman: true,
+                    peerPID: peer?.pid,
+                    peerPath: peer?.executablePath
+                ))
+                return Response(ok: true, message: "已通过管理员验证临时解锁（5 分钟）", bleStatus: updated)
+
             case .exec:
                 return Response(ok: false, message: "请使用流式接口执行命令")
             }
@@ -398,6 +502,27 @@ public final class BrokerRouter: @unchecked Sendable {
         peer: PeerIdentity?,
         emit: @escaping @Sendable (StreamFrame) -> Void
     ) {
+        if let bleManager {
+            let lockState = bleManager.isProximityLocked()
+            if lockState.locked {
+                let reason = lockState.reason ?? "BLE 近场锁定中（请在 Ferret9.app 解锁或靠近 Mac）"
+                emit(.stderr(Data((reason + "\n").utf8)))
+                emit(.exit(status: 2, blocked: true, timedOut: false))
+                audit.append(AuditEntry(
+                    action: "ble-locked",
+                    session: req.session,
+                    credential: req.name,
+                    command: req.command.joined(separator: " "),
+                    blocked: true,
+                    status: 2,
+                    peerPID: peer?.pid,
+                    peerPath: peer?.executablePath,
+                    outputPreview: reason
+                ))
+                return
+            }
+        }
+
         let item: StoredCredential
         do {
             item = try vault.record(name: req.name)

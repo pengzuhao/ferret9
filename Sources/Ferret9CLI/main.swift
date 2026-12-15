@@ -104,6 +104,11 @@ func runDoctor(socketPath: String) -> Int32 {
             if st.pendingApprovalCount > 0 {
                 print("[INFO] 当前有 \(st.pendingApprovalCount) 条待审批操作")
             }
+            if let bleRes = try? BrokerClient.call(.bleStatus, socketPath: socketPath, timeoutSeconds: 5),
+               let bs = bleRes.bleStatus {
+                let lockTxt = bs.isLocked ? "已锁定（\(bs.lockReason ?? "")）" : "未锁定"
+                print("[OK] 蓝牙人走自动锁：enabled=\(bs.enabled ? "开启" : "关闭")（\(bs.bluetoothState)），已绑定 \(bs.devices.count) 台，状态=\(lockTxt)")
+            }
         } else {
             print("[FAIL] 服务返回错误：\(res.message)")
             ok = false

@@ -50,17 +50,17 @@ build_one_arch() {
       -o "$work/libFerret9Core.a"
 
     swiftc "${flags[@]}" -I "$work" -L "$work" -lFerret9Core \
-      -framework Security -framework Foundation -framework LocalAuthentication \
+      -framework Security -framework Foundation -framework LocalAuthentication -framework CoreBluetooth -framework IOBluetooth \
       "$ROOT"/Sources/Ferret9Daemon/*.swift \
       -o "$dest/ferret9d"
 
     swiftc "${flags[@]}" -I "$work" -L "$work" -lFerret9Core \
-      -framework Security -framework Foundation -framework LocalAuthentication \
+      -framework Security -framework Foundation -framework LocalAuthentication -framework CoreBluetooth -framework IOBluetooth \
       "$ROOT"/Sources/Ferret9CLI/*.swift \
       -o "$dest/ferret9-cli"
 
     swiftc "${flags[@]}" -parse-as-library -I "$work" -L "$work" -lFerret9Core \
-      -framework SwiftUI -framework AppKit -framework Security -framework Foundation \
+      -framework SwiftUI -framework AppKit -framework CoreBluetooth -framework IOBluetooth -framework Security -framework Foundation \
       -framework LocalAuthentication -framework UniformTypeIdentifiers \
       "$ROOT"/Sources/Ferret9App/*.swift \
       -o "$dest/Ferret9"

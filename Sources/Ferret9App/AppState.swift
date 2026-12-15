@@ -86,6 +86,7 @@ final class AppState: ObservableObject {
     }
     @Published var requireBiometricForApprovals: Bool = true
     @Published var agentGuards: [AgentGuardStatus] = []
+    @Published var bleStatus: BLEProximityStatus?
 
     @Published var probeSheetCredential: CredentialSummary?
     @Published var activeProbePlan: ProbePlan?
@@ -617,6 +618,97 @@ final class AppState: ObservableObject {
             selection = .credential(first.name)
         }
         statusMessage = res.message
+        return res.message
+    }
+
+    func refreshBLEStatus() {
+        Task { @MainActor in
+            if let res = try? await BrokerClient.callAsync(.bleStatus, timeoutSeconds: 4), res.ok {
+                self.bleStatus = res.bleStatus
+            }
+        }
+    }
+
+    func startBLEScan(durationSeconds: Int = 15) async throws -> String {
+        let res = try await BrokerClient.callAsync(.bleScan(durationSeconds: durationSeconds), timeoutSeconds: 6)
+        guard res.ok else { throw Ferret9Error.unavailable(res.message) }
+        self.bleStatus = res.bleStatus
+        return res.message
+    }
+
+    func updateBLEConfig(enabled: Bool?, lockTimeoutSeconds: Int?, rssiThreshold: Int?) async throws -> String {
+        let current = bleStatus
+        let currentlyEnabled = current?.enabled ?? false
+        let currentTimeout = current?.lockTimeoutSeconds ?? 45
+        let currentRSSI = current?.rssiThreshold ?? -75
+        let needsAdmin = currentlyEnabled && (
+            enabled == false
+            || (lockTimeoutSeconds.map { $0 > currentTimeout } ?? false)
+            || (rssiThreshold.map { $0 < currentRSSI } ?? false)
+        )
+
+        var grant: AdminAuthGrant?
+        if needsAdmin {
+            let prompt = enabled == false
+                ? "验证 macOS 管理员权限以关闭蓝牙人走自动锁。"
+                : "验证 macOS 管理员权限以放宽蓝牙人走自动锁阈值。"
+            grant = try await Task.detached(priority: .userInitiated) {
+                try AdminAuthorization.requestAdminGrant(prompt: prompt)
+            }.value
+        }
+        defer { grant?.release() }
+
+        let res = try await BrokerClient.callAsync(
+            .bleConfigure(
+                enabled: enabled,
+                lockTimeoutSeconds: lockTimeoutSeconds,
+                rssiThreshold: rssiThreshold,
+                adminAuthExternalFormBase64: grant?.externalFormBase64
+            ),
+            timeoutSeconds: 8
+        )
+        guard res.ok else { throw Ferret9Error.unavailable(res.message) }
+        self.bleStatus = res.bleStatus
+        return res.message
+    }
+
+    func bindBLEDevice(_ device: BLEObservedDevice) async throws -> String {
+        let res = try await BrokerClient.callAsync(.bleBindDevice(device: device), timeoutSeconds: 6)
+        guard res.ok else { throw Ferret9Error.unavailable(res.message) }
+        self.bleStatus = res.bleStatus
+        return res.message
+    }
+
+    func unbindBLEDevice(_ deviceId: String) async throws -> String {
+        var grant: AdminAuthGrant?
+        if bleStatus?.enabled == true {
+            grant = try await Task.detached(priority: .userInitiated) {
+                try AdminAuthorization.requestAdminGrant(prompt: "验证 macOS 管理员权限以解绑蓝牙设备。")
+            }.value
+        }
+        defer { grant?.release() }
+
+        let res = try await BrokerClient.callAsync(
+            .bleUnbindDevice(deviceId: deviceId, adminAuthExternalFormBase64: grant?.externalFormBase64),
+            timeoutSeconds: 6
+        )
+        guard res.ok else { throw Ferret9Error.unavailable(res.message) }
+        self.bleStatus = res.bleStatus
+        return res.message
+    }
+
+    func unlockBLEManually() async throws -> String {
+        let grant = try await Task.detached(priority: .userInitiated) {
+            try AdminAuthorization.requestAdminGrant(prompt: "验证 macOS 管理员权限以临时解锁蓝牙人走自动锁。")
+        }.value
+        defer { grant.release() }
+
+        let res = try await BrokerClient.callAsync(
+            .bleManualUnlock(adminAuthExternalFormBase64: grant.externalFormBase64),
+            timeoutSeconds: 6
+        )
+        guard res.ok else { throw Ferret9Error.unavailable(res.message) }
+        self.bleStatus = res.bleStatus
         return res.message
     }
 

@@ -44,6 +44,12 @@ public enum Request: Codable, Equatable, Sendable {
     case migrateFromV1(sourceDir: String, overwrite: Bool, dryRun: Bool)
     case exportBackup(passphrase: String)
     case importBackup(backupBase64: String, passphrase: String, overwrite: Bool)
+    case bleStatus
+    case bleScan(durationSeconds: Int?)
+    case bleConfigure(enabled: Bool?, lockTimeoutSeconds: Int?, rssiThreshold: Int?, adminAuthExternalFormBase64: String?)
+    case bleBindDevice(device: BLEObservedDevice)
+    case bleUnbindDevice(deviceId: String, adminAuthExternalFormBase64: String?)
+    case bleManualUnlock(adminAuthExternalFormBase64: String?)
 }
 
 public struct ExecRequest: Codable, Equatable, Sendable {
@@ -93,6 +99,7 @@ public struct Response: Codable, Equatable, Sendable {
     public var probeResult: ProbeResult?
     public var backupBase64: String?
     public var backupImport: BackupImportReport?
+    public var bleStatus: BLEProximityStatus?
 
     public init(
         ok: Bool,
@@ -108,7 +115,8 @@ public struct Response: Codable, Equatable, Sendable {
         probePlan: ProbePlan? = nil,
         probeResult: ProbeResult? = nil,
         backupBase64: String? = nil,
-        backupImport: BackupImportReport? = nil
+        backupImport: BackupImportReport? = nil,
+        bleStatus: BLEProximityStatus? = nil
     ) {
         self.ok = ok
         self.message = message
@@ -124,6 +132,7 @@ public struct Response: Codable, Equatable, Sendable {
         self.probeResult = probeResult
         self.backupBase64 = backupBase64
         self.backupImport = backupImport
+        self.bleStatus = bleStatus
     }
 }
 

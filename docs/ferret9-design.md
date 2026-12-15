@@ -66,6 +66,7 @@ Ferret9 v2 runs as a **per-user LaunchAgent (`com.ferret9.agent`)** and stores a
 4. **Control Plane Lockdown**: Management requests (add, update, replace, delete, policy change, approve) are restricted to the GUI and rejected by both `AgentGuard` (`ferret9 add/approve/policy/guard` are blocked at PreToolUse) and daemon command rules.
 5. **Opt-In Local Scanner (`LocalCredentialScanner`)**: Scans 18 standard CLI paths strictly read-only, skips `*.pub` public keys and files > 512 KB, deduplicates via cryptographic fingerprint, flags already-imported entries, and leaves all original files untouched.
 6. **Zero-Resident Memory & OS Process Hardening (`ProcessHardening`, `EncryptedVault`)**: Plaintext credentials and the vault master key are never held resident in memory; `EncryptedVault` caches only non-secret `CredentialSummary` metadata, decrypts on demand per request, and wipes transient plaintext buffers via C11 `memset_s`. `ferret9d` enforces `RLIMIT_CORE = 0` (no core dumps), `PT_DENY_ATTACH` (anti-debugger attach), Hardened Runtime (`CS_RUNTIME`, no `get-task-allow` / `DYLD_INSERT_LIBRARIES`), and 3-tier key sealing (Apple Silicon Secure Enclave ECIES → macOS Keychain → `0600` keyfile fallback).
+7. **Zero-App Bluetooth Walk-Away Auto-Lock (`BLEProximityManager`, `BLEProximityScanner`, `AdminAuthorization`)**: Optional passive proximity lock that monitors macOS system-paired Bluetooth devices (`IOBluetooth`) and nearby BLE advertisements (`CoreBluetooth`) with zero mobile app installation. Command approvals stay strictly on the local Mac (AgentGuard / policy / Touch ID). Enabling is one-click, while disabling, weakening thresholds, unbinding while active, or emergency unlocking require macOS Administrator authorization (`system.privilege.admin` verified via `AuthorizationExternalForm` inside `ferret9d`).
 
 ---
 
@@ -75,6 +76,7 @@ Ferret9 v2 runs as a **per-user LaunchAgent (`com.ferret9.agent`)** and stores a
 Sources/
 ├── Ferret9Core/
 │   ├── Audit/          AuditStore.swift
+│   ├── BLE/            BLEProximityManager.swift, BLEProximityModels.swift, BLEProximityScanner.swift
 │   ├── CLI/            CLIParser.swift
 │   ├── Execution/      AliyunSignature.swift, BrokerExecutor.swift, ProbeEngine.swift
 │   ├── Guard/          AgentGuard.swift, AgentGuardInstaller.swift
@@ -85,7 +87,7 @@ Sources/
 │   ├── Providers/      BuiltinProviders.swift, CredentialCatalog.swift,
 │   │                   LocalCredentialScanner.swift, NativeCLIProviders.swift,
 │   │                   OriginLookup.swift, Provider.swift, TextParser.swift
-│   └── Security/       ApprovalGate.swift, EncryptedVault.swift, KeychainSeal.swift,
+│   └── Security/       AdminAuthorization.swift, ApprovalGate.swift, EncryptedVault.swift, KeychainSeal.swift,
 │                       ProcessHardening.swift, Redactor.swift, SecureFile.swift, VaultBackup.swift
 ├── Ferret9Daemon/      main.swift
 ├── Ferret9CLI/         main.swift

@@ -88,15 +88,22 @@ do {
     // Eagerly unlock / initialize vault on startup so key errors surface immediately.
     _ = try vault.count()
 
+    let approvalGate = ApprovalGate()
+    let bleManager = BLEProximityManager(root: opts.root)
+    let bleScanner = BLEProximityScanner(manager: bleManager)
+    bleScanner.start()
+
     let auditStore = AuditStore(directory: auditDir)
     let registry = ProviderRegistry(customDirectory: opts.customProvidersDir)
     let router = BrokerRouter(
         vault: vault,
         audit: auditStore,
-        approvalGate: ApprovalGate(),
+        approvalGate: approvalGate,
         registry: registry,
         mode: opts.mode,
-        socketPath: opts.socketPath
+        socketPath: opts.socketPath,
+        bleManager: bleManager,
+        bleScanTrigger: { bleScanner.triggerDiscoveryScan(durationSeconds: $0) }
     )
 
     let listener = try openListener(opts.socketPath, mode: opts.mode)
@@ -105,46 +112,56 @@ do {
     logger.notice("ferret9d v\(Ferret9Paths.version, privacy: .public) mode=\(opts.mode.rawValue, privacy: .public) socket=\(opts.socketPath, privacy: .public) coreDumpsDisabled=\(processHardening.coreDumpsDisabled) antiAttach=\(processHardening.antiAttachEnabled) hardenedRuntime=\(ProcessHardening.hasHardenedRuntime())")
     fputs("ferret9d listening \(opts.socketPath) (mode=\(opts.mode.rawValue))\n", stderr)
 
-    while true {
-        let client = accept(listener, nil, nil)
-        if client < 0 {
-            if errno == EINTR { continue }
-            usleep(10_000)
-            continue
-        }
-
-        workerLimit.wait()
-        DispatchQueue.global(qos: .userInitiated).async {
-            defer {
-                Darwin.close(client)
-                workerLimit.signal()
-            }
-            LocalSocket.configure(client, timeoutSeconds: 300)
-            let peer = PeerIdentity.inspect(fd: client)
-
-            // In user mode, enforce strict same-UID check on top of 0600 socket permissions.
-            if opts.mode == .user, let peer, peer.uid != getuid() {
-                let err = StreamFrame.response(Response(ok: false, message: "拒绝跨用户访问"))
-                if let payload = try? Wire.encode(err) { try? LocalSocket.send(client, payload) }
-                return
+    let daemonMode = opts.mode
+    let acceptQueue = DispatchQueue(label: "com.ferret9.daemon.accept", qos: .userInitiated)
+    acceptQueue.async {
+        while true {
+            let client = accept(listener, nil, nil)
+            if client < 0 {
+                if errno == EINTR { continue }
+                usleep(10_000)
+                continue
             }
 
-            guard let raw = try? LocalSocket.receive(client),
-                  let req = try? Wire.decode(Request.self, from: raw) else {
-                let err = StreamFrame.response(Response(ok: false, message: "请求无法识别"))
-                if let payload = try? Wire.encode(err) { try? LocalSocket.send(client, payload) }
-                return
-            }
+            workerLimit.wait()
+            DispatchQueue.global(qos: .userInitiated).async {
+                defer {
+                    Darwin.close(client)
+                    workerLimit.signal()
+                }
+                LocalSocket.configure(client, timeoutSeconds: 300)
+                let peer = PeerIdentity.inspect(fd: client)
 
-            let sendLock = NSLock()
-            router.dispatch(req, peer: peer) { frame in
-                sendLock.lock()
-                defer { sendLock.unlock() }
-                if let payload = try? Wire.encode(frame) {
-                    try? LocalSocket.send(client, payload)
+                // In user mode, enforce strict same-UID check on top of 0600 socket permissions.
+                if daemonMode == .user, let peer, peer.uid != getuid() {
+                    let err = StreamFrame.response(Response(ok: false, message: "拒绝跨用户访问"))
+                    if let payload = try? Wire.encode(err) { try? LocalSocket.send(client, payload) }
+                    return
+                }
+
+                guard let raw = try? LocalSocket.receive(client),
+                      let req = try? Wire.decode(Request.self, from: raw) else {
+                    let err = StreamFrame.response(Response(ok: false, message: "请求无法识别"))
+                    if let payload = try? Wire.encode(err) { try? LocalSocket.send(client, payload) }
+                    return
+                }
+
+                let sendLock = NSLock()
+                router.dispatch(req, peer: peer) { frame in
+                    sendLock.lock()
+                    defer { sendLock.unlock() }
+                    if let payload = try? Wire.encode(frame) {
+                        try? LocalSocket.send(client, payload)
+                    }
                 }
             }
         }
+    }
+
+    // Keep RunLoop.main alive so IOBluetoothDeviceInquiry & remoteNameRequest delegates fire reliably.
+    withExtendedLifetime((bleScanner, router)) {
+        RunLoop.main.add(NSMachPort(), forMode: .default)
+        RunLoop.main.run()
     }
 } catch {
     logger.fault("ferret9d fatal: \(error.localizedDescription, privacy: .public)")

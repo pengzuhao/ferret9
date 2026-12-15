@@ -5,6 +5,7 @@ import UniformTypeIdentifiers
 
 enum SettingsSection: String, CaseIterable, Identifiable {
     case service = "服务与安全"
+    case bleProximity = "蓝牙人走自动锁"
     case guardHooks = "AI Agent 防护"
     case backup = "加密备份与迁移"
     var id: String { rawValue }
@@ -12,6 +13,7 @@ enum SettingsSection: String, CaseIterable, Identifiable {
     func title(isEnglish: Bool) -> String {
         switch self {
         case .service: return isEnglish ? "Service & Security" : "服务与安全"
+        case .bleProximity: return isEnglish ? "Bluetooth Auto-Lock" : "蓝牙人走自动锁"
         case .guardHooks: return isEnglish ? "AI Agent Guard" : "AI Agent 防护"
         case .backup: return isEnglish ? "Encrypted Backup" : "加密备份与迁移"
         }
@@ -28,6 +30,12 @@ final class SettingsSheetModel: ObservableObject {
     @Published var feedback: String = ""
     @Published var feedbackIsError: Bool = false
     @Published var isWorking: Bool = false
+    @Published var bleSearchText: String = ""
+    var scanPollTask: Task<Void, Never>?
+
+    deinit {
+        scanPollTask?.cancel()
+    }
 }
 
 struct SettingsView: View {
@@ -69,6 +77,8 @@ struct SettingsView: View {
                     switch model.section {
                     case .service:
                         serviceSection
+                    case .bleProximity:
+                        bleProximitySection
                     case .guardHooks:
                         guardSection
                     case .backup:
@@ -116,6 +126,11 @@ struct SettingsView: View {
                 state.openSettingsSectionRaw = ""
             }
             state.refreshAgentGuards()
+            state.refreshBLEStatus()
+        }
+        .onDisappear {
+            model.scanPollTask?.cancel()
+            model.scanPollTask = nil
         }
     }
 
@@ -469,6 +484,306 @@ struct SettingsView: View {
                 .font(.system(size: 12, design: tint == nil ? .monospaced : .default))
                 .foregroundStyle(tint ?? .primary)
                 .textSelection(.enabled)
+        }
+    }
+
+    // MARK: - Section 2: Zero-App Bluetooth Proximity Auto-Lock
+
+    private var bleProximitySection: some View {
+        let bs = state.bleStatus
+        let isEnabled = bs?.enabled ?? false
+        let timeout = bs?.lockTimeoutSeconds ?? 45
+        let rssiThreshold = bs?.rssiThreshold ?? -75
+        let isLocked = bs?.isLocked ?? false
+        let boundDevices = bs?.devices ?? []
+        let discovered = bs?.discoveredDevices ?? []
+        let scanning = bs?.scanning ?? false
+
+        return VStack(alignment: .leading, spacing: 14) {
+            settingsCard(title: state.t("零 App 蓝牙人走自动锁", "Zero-App Bluetooth Proximity Auto-Lock")) {
+                Text(state.t(
+                    "手机无需安装任何 App 或扫码：直接复用 macOS 系统已配对蓝牙设备或附近蓝牙广播信号。离开工位超时未检测到已绑定设备即自动锁库；命令审批仍严格走本机 AgentGuard / 策略与 Touch ID，手机不参与审批。\n安全约束：一键免验证即可开启；开启状态下，关闭、放宽阈值、解绑设备或临时解锁均需验证 macOS 管理员权限。",
+                    "No mobile app or QR pairing needed: monitors macOS-paired Bluetooth devices and nearby BLE advertisements. Leaves vault locked if bound devices move out of range; approvals remain strictly local (AgentGuard / policy / Touch ID). Enabling is instant; disabling, weakening thresholds, unbinding while active, or unlocking requires macOS Administrator authentication."
+                ))
+                .font(.caption)
+                .foregroundStyle(.secondary)
+
+                HStack(spacing: 12) {
+                    Toggle(
+                        state.t("启用蓝牙人走自动锁（开启免验证，关闭需管理员权限）", "Enable Walk-Away Auto-Lock (Admin auth required to disable)"),
+                        isOn: Binding(
+                            get: { isEnabled },
+                            set: { next in
+                                runSettingsTask {
+                                    try await state.updateBLEConfig(enabled: next, lockTimeoutSeconds: nil, rssiThreshold: nil)
+                                }
+                            }
+                        )
+                    )
+                    .toggleStyle(.switch)
+
+                    Spacer()
+
+                    Text(bs?.bluetoothState ?? "disabled")
+                        .font(.system(size: 11, design: .monospaced))
+                        .padding(.horizontal, 8)
+                        .padding(.vertical, 3)
+                        .background(Color.secondary.opacity(0.12), in: Capsule())
+                }
+
+                Divider()
+
+                HStack(spacing: 16) {
+                    HStack(spacing: 8) {
+                        Text(state.t("离场超时", "Timeout"))
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                        Picker(
+                            "",
+                            selection: Binding(
+                                get: { timeout },
+                                set: { next in
+                                    runSettingsTask {
+                                        try await state.updateBLEConfig(enabled: nil, lockTimeoutSeconds: next, rssiThreshold: nil)
+                                    }
+                                }
+                            )
+                        ) {
+                            Text("30s").tag(30)
+                            Text("45s").tag(45)
+                            Text("60s").tag(60)
+                            Text("120s").tag(120)
+                            Text("300s").tag(300)
+                        }
+                        .labelsHidden()
+                        .frame(width: 84)
+                    }
+
+                    HStack(spacing: 8) {
+                        Text(state.t("距离阈值", "RSSI"))
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                        Picker(
+                            "",
+                            selection: Binding(
+                                get: { rssiThreshold },
+                                set: { next in
+                                    runSettingsTask {
+                                        try await state.updateBLEConfig(enabled: nil, lockTimeoutSeconds: nil, rssiThreshold: next)
+                                    }
+                                }
+                            )
+                        ) {
+                            Text(state.t("近 (-65 dBm)", "Near (-65)")).tag(-65)
+                            Text(state.t("标准 (-75 dBm)", "Normal (-75)")).tag(-75)
+                            Text(state.t("远 (-85 dBm)", "Far (-85)")).tag(-85)
+                        }
+                        .labelsHidden()
+                        .frame(width: 126)
+                    }
+
+                    Spacer()
+
+                    if isEnabled && boundDevices.isEmpty {
+                        Text(state.t("请先绑定设备", "Bind a device below"))
+                            .font(.caption)
+                            .foregroundStyle(.orange)
+                    }
+                }
+
+                if isLocked {
+                    HStack(spacing: 10) {
+                        Image(systemName: "lock.fill")
+                            .foregroundStyle(.orange)
+                        Text(bs?.lockReason ?? state.t("蓝牙近场锁定中", "Proximity locked"))
+                            .font(.caption)
+                            .foregroundStyle(.orange)
+                        Spacer()
+                        Button {
+                            runSettingsTask {
+                                try await state.unlockBLEManually()
+                            }
+                        } label: {
+                            Label(state.t("管理员验证临时解锁（5 分钟）", "Admin Unlock (5 min)"), systemImage: "lock.shield")
+                        }
+                        .buttonStyle(.borderedProminent)
+                        .tint(.orange)
+                    }
+                    .padding(10)
+                    .background(Color.orange.opacity(0.08), in: RoundedRectangle(cornerRadius: 8))
+                }
+            }
+
+            settingsCard(title: state.t("已绑定蓝牙设备", "Bound Bluetooth Devices")) {
+                if boundDevices.isEmpty {
+                    Text(state.t("尚未绑定任何设备（未绑定设备前不会触发锁定）。请从下方扫描或系统已配对列表里一键绑定你的手机或手表。", "No bound devices yet (auto-lock stays idle until a device is bound). Scan below and bind your phone or watch."))
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                } else {
+                    ForEach(boundDevices) { dev in
+                        HStack(spacing: 10) {
+                            Image(systemName: dev.source == .bleAdvertisement ? "wave.3.right" : "iphone")
+                                .foregroundStyle(.blue)
+                            VStack(alignment: .leading, spacing: 2) {
+                                HStack(spacing: 6) {
+                                    Text(dev.name)
+                                        .font(.system(size: 12, weight: .semibold))
+                                    Text(sourceLabel(dev.source))
+                                        .font(.system(size: 10, weight: .medium))
+                                        .padding(.horizontal, 6)
+                                        .padding(.vertical, 1)
+                                        .background(Color.blue.opacity(0.1), in: Capsule())
+                                        .foregroundStyle(.blue)
+                                    if dev.connected {
+                                        Text(state.t("已连接", "Connected"))
+                                            .font(.system(size: 10, weight: .medium))
+                                            .foregroundStyle(.green)
+                                    } else if dev.reachable == true {
+                                        Text(state.t("近场在线", "In Range"))
+                                            .font(.system(size: 10, weight: .medium))
+                                            .foregroundStyle(.green)
+                                    }
+                                }
+                                let rssiText = dev.lastRSSI.map { "\($0) dBm" } ?? "-"
+                                let addrText = dev.address ?? dev.peripheralUUID ?? dev.id
+                                Text("RSSI \(rssiText) · \(addrText) · lastSeen=\(dev.lastSeenAt ?? "-")")
+                                    .font(.system(size: 11, design: .monospaced))
+                                    .foregroundStyle(.secondary)
+                                    .lineLimit(1)
+                            }
+                            Spacer()
+                            Button {
+                                runSettingsTask {
+                                    try await state.unbindBLEDevice(dev.id)
+                                }
+                            } label: {
+                                if isEnabled {
+                                    Label(state.t("解绑", "Unbind"), systemImage: "lock.fill")
+                                } else {
+                                    Text(state.t("解绑", "Unbind"))
+                                }
+                            }
+                            .buttonStyle(.bordered)
+                        }
+                    }
+                }
+            }
+
+            settingsCard(title: state.t("附近与系统已配对蓝牙设备", "Nearby & System-Paired Bluetooth Devices")) {
+                HStack(spacing: 10) {
+                    Button {
+                        triggerScanWithPolling()
+                    } label: {
+                        Label(
+                            scanning
+                                ? state.t("正在扫描（15s）…", "Scanning (15s)…")
+                                : state.t("扫描附近蓝牙 / 读取已配对设备", "Scan Nearby & Paired Bluetooth"),
+                            systemImage: "dot.radiowaves.left.and.right"
+                        )
+                    }
+                    .buttonStyle(.borderedProminent)
+
+                    Button(state.t("刷新状态", "Refresh")) {
+                        state.refreshBLEStatus()
+                    }
+                    .buttonStyle(.bordered)
+
+                    Spacer()
+
+                    TextField(state.t("筛选名称/MAC…", "Filter name/MAC…"), text: $model.bleSearchText)
+                        .textFieldStyle(.roundedBorder)
+                        .frame(width: 150)
+                }
+
+                let query = model.bleSearchText.trimmingCharacters(in: .whitespacesAndNewlines)
+                let visibleDiscovered = query.isEmpty ? discovered : discovered.filter { dev in
+                    dev.name.localizedCaseInsensitiveContains(query)
+                        || (dev.address?.localizedCaseInsensitiveContains(query) ?? false)
+                        || (dev.peripheralUUID?.localizedCaseInsensitiveContains(query) ?? false)
+                }
+
+                if visibleDiscovered.isEmpty {
+                    Text(state.t(
+                        discovered.isEmpty
+                            ? "点击上方按钮扫描附近经典蓝牙手机（Android / iPhone）、macOS 系统已配对设备与附近 BLE 设备（扫描 15 秒；绑定 Android 手机时请先短暂打开手机的「设置 → 蓝牙」页面让手机可被发现）。"
+                            : "没有匹配「\(query)」的蓝牙设备。",
+                        discovered.isEmpty
+                            ? "Click above to scan nearby Classic Bluetooth phones (Android / iPhone), macOS paired devices, and BLE advertisements (15s)."
+                            : "No Bluetooth devices match \"\(query)\"."
+                    ))
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                } else {
+                    ForEach(visibleDiscovered) { dev in
+                        HStack(spacing: 10) {
+                            Image(systemName: dev.source == .bleAdvertisement ? "antenna.radiowaves.left.and.right" : "laptopcomputer.and.iphone")
+                                .foregroundStyle(dev.bound ? .green : .secondary)
+                            VStack(alignment: .leading, spacing: 2) {
+                                HStack(spacing: 6) {
+                                    Text(dev.name)
+                                        .font(.system(size: 12, weight: .semibold))
+                                    Text(sourceLabel(dev.source))
+                                        .font(.system(size: 10))
+                                        .padding(.horizontal, 6)
+                                        .padding(.vertical, 1)
+                                        .background(Color.secondary.opacity(0.12), in: Capsule())
+                                    if dev.connected {
+                                        Text(state.t("已连接", "Connected"))
+                                            .font(.system(size: 10))
+                                            .foregroundStyle(.green)
+                                    } else if dev.reachable == true {
+                                        Text(state.t("近场在线", "In Range"))
+                                            .font(.system(size: 10))
+                                            .foregroundStyle(.green)
+                                    }
+                                }
+                                let rssiText = dev.rssi.map { "\($0) dBm" } ?? (dev.connected ? "Connected" : (dev.reachable == true ? "Baseband OK" : "-"))
+                                let addrText = dev.address ?? dev.peripheralUUID ?? dev.id
+                                Text("RSSI \(rssiText) · \(addrText)")
+                                    .font(.system(size: 11, design: .monospaced))
+                                    .foregroundStyle(.secondary)
+                                    .lineLimit(1)
+                            }
+                            Spacer()
+                            if dev.bound {
+                                Text(state.t("已绑定", "Bound"))
+                                    .font(.caption)
+                                    .foregroundStyle(.green)
+                            } else {
+                                Button(state.t("一键绑定", "Bind")) {
+                                    runSettingsTask {
+                                        try await state.bindBLEDevice(dev)
+                                    }
+                                }
+                                .buttonStyle(.bordered)
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    private func sourceLabel(_ source: BLEDeviceSource) -> String {
+        switch source {
+        case .pairedClassic: return state.t("系统已配对", "Paired")
+        case .classicBluetooth: return state.t("经典蓝牙", "Classic BT")
+        case .bleAdvertisement: return "BLE"
+        }
+    }
+
+    private func triggerScanWithPolling() {
+        model.scanPollTask?.cancel()
+        runSettingsTask {
+            try await state.startBLEScan(durationSeconds: 15)
+        }
+        model.scanPollTask = Task { @MainActor in
+            for _ in 0..<11 {
+                if Task.isCancelled { break }
+                try? await Task.sleep(nanoseconds: 1_500_000_000)
+                if Task.isCancelled { break }
+                state.refreshBLEStatus()
+            }
         }
     }
 }
