@@ -1,5 +1,5 @@
 cask "ferret9" do
-  version "2.0.0"
+  version "2.1.0"
   sha256 :no_check # Replace with SHA256 from SHA256SUMS.txt on each tagged release
 
   url "https://github.com/pengzuhao/ferret9/releases/download/v#{version}/Ferret9-#{version}-macos.zip"

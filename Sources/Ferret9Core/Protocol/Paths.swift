@@ -7,7 +7,7 @@ public enum DaemonMode: String, Codable, Equatable, Sendable {
 }
 
 public enum Ferret9Paths {
-    public static let version = "2.0.0"
+    public static let version = "2.1.0"
     public static let agentLabel = "com.ferret9.agent"
     public static let systemLabel = "com.ferret9.service"
     public static let serviceUser = "_ferret9"
