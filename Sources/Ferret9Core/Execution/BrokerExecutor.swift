@@ -180,35 +180,24 @@ public enum BrokerExecutor {
                 timeoutSeconds: timeout
             )
 
-            // Final secret leak inspection before releasing output to caller
-            if Redactor.containsSecret(ran.stdout, secrets: checkSecrets)
-                || Redactor.containsSecret(ran.stderr, secrets: checkSecrets) {
-                let msg = "输出已拦截（检测到敏感凭据泄漏）"
-                emit(.stderr(Data((msg + "\n").utf8)))
-                emit(.exit(status: ran.status, blocked: true, timedOut: ran.timedOut))
-                return ExecOutcome(
-                    status: ran.status,
-                    stdout: "",
-                    stderr: msg,
-                    blocked: true,
-                    timedOut: ran.timedOut,
-                    writeOperation: isWrite,
-                    approvedByHuman: humanApproved,
-                    durationMs: elapsedMs()
-                )
+            // Redact any matched secrets in-place instead of swallowing the entire output.
+            let (safeStdout, stdoutRedacted) = Redactor.redactOutput(ran.stdout, secrets: checkSecrets)
+            let (safeStderr, stderrRedacted) = Redactor.redactOutput(ran.stderr, secrets: checkSecrets)
+            if stdoutRedacted || stderrRedacted {
+                emit(.notice("输出包含敏感凭据片段，已自动局部脱敏为 [已脱敏]"))
             }
 
-            if !ran.stdout.isEmpty {
-                emit(.stdout(Data(ran.stdout.utf8)))
+            if !safeStdout.isEmpty {
+                emit(.stdout(Data(safeStdout.utf8)))
             }
-            if !ran.stderr.isEmpty {
-                emit(.stderr(Data(ran.stderr.utf8)))
+            if !safeStderr.isEmpty {
+                emit(.stderr(Data(safeStderr.utf8)))
             }
             emit(.exit(status: ran.status, blocked: false, timedOut: ran.timedOut))
             return ExecOutcome(
                 status: ran.status,
-                stdout: ran.stdout,
-                stderr: ran.stderr,
+                stdout: safeStdout,
+                stderr: safeStderr,
                 blocked: false,
                 timedOut: ran.timedOut,
                 writeOperation: isWrite,

@@ -12,6 +12,25 @@ Darwin.signal(SIGTERM) { _ in
     Darwin._exit(143)
 }
 
+func writeAllIgnoringEPIPE(fd: Int32, data: Data) {
+    guard !data.isEmpty else { return }
+    data.withUnsafeBytes { rawBuf in
+        guard let base = rawBuf.baseAddress else { return }
+        var offset = 0
+        while offset < data.count {
+            let n = Darwin.write(fd, base.advanced(by: offset), data.count - offset)
+            if n > 0 {
+                offset += n
+            } else if n < 0 && errno == EINTR {
+                continue
+            } else {
+                // Downstream pipe closed (EPIPE) or unrecoverable fd error; stop cleanly without crashing.
+                return
+            }
+        }
+    }
+}
+
 func readFileData(_ path: String) throws -> (data: Data, resolvedPath: String, label: String) {
     let expanded = (path as NSString).expandingTildeInPath
     let url = URL(fileURLWithPath: expanded).standardizedFileURL
@@ -475,8 +494,8 @@ do {
         let exitInfo = try BrokerClient.exec(
             execReq,
             socketPath: socket,
-            onStdout: { FileHandle.standardOutput.write($0) },
-            onStderr: { FileHandle.standardError.write($0) },
+            onStdout: { writeAllIgnoringEPIPE(fd: STDOUT_FILENO, data: $0) },
+            onStderr: { writeAllIgnoringEPIPE(fd: STDERR_FILENO, data: $0) },
             onNotice: { fputs("[ferret9] \($0)\n", stderr) }
         )
         exit(exitInfo.status)

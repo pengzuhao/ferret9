@@ -83,7 +83,7 @@ public final class BLEProximityScanner: NSObject, CBCentralManagerDelegate, IOBl
         if !enabled && !activeDiscovery {
             return "disabled"
         }
-        return bt
+        return bt == "disabled" ? "initializing" : bt
     }
 
     public func currentScanningState() -> Bool {

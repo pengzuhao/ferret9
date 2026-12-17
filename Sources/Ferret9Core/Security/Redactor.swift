@@ -4,13 +4,13 @@ import Foundation
 /// and for audit log sanitization.
 public enum Redactor {
     private static let patterns: [NSRegularExpression] = [
-        "LTAI[A-Za-z0-9]{8,}",
-        "AKID[A-Za-z0-9]{8,}",
-        "AKIA[A-Z0-9]{16}",
-        "ASIA[A-Z0-9]{16}",
-        "gh[pousr]_[A-Za-z0-9]{16,}",
-        "github_pat_[A-Za-z0-9_]{20,}",
-        "sk-[A-Za-z0-9_-]{16,}",
+        "(?<![A-Za-z0-9_-])LTAI[A-Za-z0-9]{12,}(?![A-Za-z0-9])",
+        "(?<![A-Za-z0-9_-])AKID[A-Za-z0-9]{12,}(?![A-Za-z0-9])",
+        "(?<![A-Za-z0-9_-])AKIA[A-Z0-9]{16}(?![A-Za-z0-9])",
+        "(?<![A-Za-z0-9_-])ASIA[A-Z0-9]{16}(?![A-Za-z0-9])",
+        "(?<![A-Za-z0-9_-])gh[pousr]_[A-Za-z0-9]{20,}(?![A-Za-z0-9])",
+        "(?<![A-Za-z0-9_-])github_pat_[A-Za-z0-9_]{20,}(?![A-Za-z0-9_])",
+        "(?<![A-Za-z0-9_-])sk-(?:proj-|live-|test-|ant-)?[A-Za-z0-9_-]{20,}",
         "-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----[\\s\\S]*?-----END [A-Z0-9 ]*PRIVATE KEY-----",
         "client-key-data:\\s*[A-Za-z0-9+/=]{24,}",
         "Authorization:\\s*Bearer\\s+[A-Za-z0-9._-]{12,}",
@@ -24,18 +24,34 @@ public enum Redactor {
         return patterns.contains { $0.firstMatch(in: text, range: range) != nil }
     }
 
-    public static func redact(_ text: String, secrets: [String] = [], maxLength: Int? = 2000) -> String {
+    /// Redacts secrets and sensitive token patterns in-place without truncating or rewriting paths.
+    /// Used for live command output so matched tokens become `[已脱敏]` instead of dropping all stdout/stderr.
+    public static func redactOutput(_ text: String, secrets: [String] = []) -> (text: String, redacted: Bool) {
+        guard !text.isEmpty else { return (text, false) }
         var s = text
-        for secret in secrets where secret.count >= 6 {
-            s = s.replacingOccurrences(of: secret, with: "[已脱敏]")
-        }
-        let home = FileManager.default.homeDirectoryForCurrentUser.path
-        if home.count > 1 {
-            s = s.replacingOccurrences(of: home, with: "~")
+        var redacted = false
+        let sortedSecrets = secrets.filter { $0.count >= 6 }.sorted { $0.count > $1.count }
+        for secret in sortedSecrets {
+            if s.contains(secret) {
+                s = s.replacingOccurrences(of: secret, with: "[已脱敏]")
+                redacted = true
+            }
         }
         for regex in patterns {
             let range = NSRange(s.startIndex..., in: s)
-            s = regex.stringByReplacingMatches(in: s, range: range, withTemplate: "[已脱敏]")
+            if regex.firstMatch(in: s, range: range) != nil {
+                s = regex.stringByReplacingMatches(in: s, range: range, withTemplate: "[已脱敏]")
+                redacted = true
+            }
+        }
+        return (s, redacted)
+    }
+
+    public static func redact(_ text: String, secrets: [String] = [], maxLength: Int? = 2000) -> String {
+        var (s, _) = redactOutput(text, secrets: secrets)
+        let home = FileManager.default.homeDirectoryForCurrentUser.path
+        if home.count > 1 {
+            s = s.replacingOccurrences(of: home, with: "~")
         }
         if let maxLength, s.count > maxLength {
             s = String(s.prefix(maxLength)) + "…(已截断)"

@@ -98,6 +98,23 @@ struct ProviderAndImporterTests {
         #expect(timed.status == 124)
     }
 
+    @Test("Redactor respects word boundaries and redacts secrets in-place without dropping output")
+    func redactorWordBoundaryAndInPlace() {
+        let benign = "pod=ai-generic-task-1234567890abcdef disk-abcdef1234567890abcd mask-0123456789abcdef"
+        #expect(!Redactor.containsSecret(benign, secrets: []))
+        let (clean, wasRedacted) = Redactor.redactOutput(benign, secrets: [])
+        #expect(!wasRedacted)
+        #expect(clean == benign)
+
+        let leaky = "prefix sk-proj-abcdefghijklmnop123456 middle my-vault-secret-99 suffix"
+        let (safe, didRedact) = Redactor.redactOutput(leaky, secrets: ["my-vault-secret-99"])
+        #expect(didRedact)
+        #expect(safe.contains("prefix ") && safe.contains(" middle ") && safe.contains(" suffix"))
+        #expect(!safe.contains("sk-proj-abcdefghijklmnop123456"))
+        #expect(!safe.contains("my-vault-secret-99"))
+        #expect(safe.contains("[已脱敏]"))
+    }
+
     @Test("ProbeEngine.describe exposes transparent read-only plans and local field checks never touch network")
     func probePlanAndSafeLocalChecks() {
         let kube = StoredCredential(
