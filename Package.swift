@@ -16,10 +16,8 @@ let package = Package(
         .target(
             name: "Ferret9Core",
             linkerSettings: [
-                .linkedFramework("CoreBluetooth"),
                 .linkedFramework("CryptoKit"),
                 .linkedFramework("Foundation"),
-                .linkedFramework("IOBluetooth"),
                 .linkedFramework("LocalAuthentication"),
                 .linkedFramework("Security"),
             ]
@@ -28,9 +26,7 @@ let package = Package(
             name: "Ferret9Daemon",
             dependencies: ["Ferret9Core"],
             linkerSettings: [
-                .linkedFramework("CoreBluetooth"),
                 .linkedFramework("Foundation"),
-                .linkedFramework("IOBluetooth"),
                 .linkedFramework("LocalAuthentication"),
                 .linkedFramework("Security"),
             ]
@@ -39,9 +35,7 @@ let package = Package(
             name: "Ferret9CLI",
             dependencies: ["Ferret9Core"],
             linkerSettings: [
-                .linkedFramework("CoreBluetooth"),
                 .linkedFramework("Foundation"),
-                .linkedFramework("IOBluetooth"),
                 .linkedFramework("Security"),
             ]
         ),
@@ -50,9 +44,8 @@ let package = Package(
             dependencies: ["Ferret9Core"],
             linkerSettings: [
                 .linkedFramework("AppKit"),
-                .linkedFramework("CoreBluetooth"),
+                .linkedFramework("CoreImage"),
                 .linkedFramework("Foundation"),
-                .linkedFramework("IOBluetooth"),
                 .linkedFramework("LocalAuthentication"),
                 .linkedFramework("Security"),
                 .linkedFramework("SwiftUI"),

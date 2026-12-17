@@ -123,10 +123,15 @@ func runDoctor(socketPath: String) -> Int32 {
             if st.pendingApprovalCount > 0 {
                 print("[INFO] 当前有 \(st.pendingApprovalCount) 条待审批操作")
             }
-            if let bleRes = try? BrokerClient.call(.bleStatus, socketPath: socketPath, timeoutSeconds: 5),
-               let bs = bleRes.bleStatus {
-                let lockTxt = bs.isLocked ? "已锁定（\(bs.lockReason ?? "")）" : "未锁定"
-                print("[OK] 蓝牙人走自动锁：enabled=\(bs.enabled ? "开启" : "关闭")（\(bs.bluetoothState)），已绑定 \(bs.devices.count) 台，状态=\(lockTxt)")
+            if let ts = res.totpStatus {
+                if !ts.enabled {
+                    print("[INFO] 动态码二次认证：未开启（可在 Ferret9.app 设置页 ⌘, 中启用）")
+                } else if ts.locked {
+                    print("[WARN] 动态码二次认证：已锁定（\(ts.lockReason.displayNameZH)），未验证前禁止执行任何 ferret9 操作；请打开 Ferret9.app 或运行 ferret9 unlock 解锁")
+                } else {
+                    let hours = max(1, ts.remainingSeconds / 3600)
+                    print("[OK] 动态码二次认证：已开启且已解锁（剩余约 \(hours) 小时，开机会话 \(ts.bootSessionShort)，剩余恢复码 \(ts.recoveryCodesRemaining) 组）")
+                }
             }
         } else {
             print("[FAIL] 服务返回错误：\(res.message)")
@@ -304,6 +309,25 @@ do {
     case .daemonUninstall:
         try uninstallUserLaunchAgent()
         exit(0)
+
+    case .unlock:
+        guard isatty(STDIN_FILENO) != 0 else {
+            fputs("安全限制：ferret9 unlock 必须在交互式终端中运行，禁止非交互管道/AI Agent 传入动态码。\n", stderr)
+            exit(2)
+        }
+        guard let cPtr = getpass("请输入 6 位动态码或应急恢复码: ") else {
+            fputs("已取消输入\n", stderr)
+            exit(1)
+        }
+        let code = String(cString: cPtr).trimmingCharacters(in: .whitespacesAndNewlines)
+        let res = try BrokerClient.call(.totpUnlock(code: code), socketPath: socket)
+        printResponse(res, json: parsed.jsonOutput)
+        exit(res.ok ? 0 : 1)
+
+    case .lock:
+        let res = try BrokerClient.call(.totpLock, socketPath: socket)
+        printResponse(res, json: parsed.jsonOutput)
+        exit(res.ok ? 0 : 1)
 
     case .migrateFromV1(let sourceDir, let targetRoot, let overwrite, let dryRun):
         // Prefer routing migration through the running `ferret9d` so only `ferret9d` owns the Keychain master key

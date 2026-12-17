@@ -7,17 +7,21 @@ struct MainContentView: View {
 
     var body: some View {
         VStack(spacing: 0) {
-            topControlBar
-            Divider()
-            ApprovalBannerView()
-            onboardingBanner
-
-            if state.selectedTab == .vault {
-                VaultTableView()
-            } else if state.selectedTab == .audit {
-                AuditTimelineView()
+            if state.totpStatus?.locked == true {
+                TOTPLockView()
             } else {
-                CatalogView()
+                topControlBar
+                Divider()
+                ApprovalBannerView()
+                onboardingBanner
+
+                if state.selectedTab == .vault {
+                    VaultTableView()
+                } else if state.selectedTab == .audit {
+                    AuditTimelineView()
+                } else {
+                    CatalogView()
+                }
             }
 
             Divider()
@@ -160,6 +164,19 @@ struct MainContentView: View {
                 .keyboardShortcut("\\", modifiers: .command)
             }
 
+            if state.totpStatus?.enabled == true && state.totpStatus?.locked == false {
+                Button {
+                    Task { @MainActor in
+                        _ = try? await state.lockTOTPNow()
+                    }
+                } label: {
+                    Image(systemName: "lock.fill")
+                        .font(.system(size: 12, weight: .medium))
+                }
+                .buttonStyle(.bordered)
+                .help(state.t("立即锁定 Ferret9", "Lock Ferret9 Now"))
+            }
+
             Button {
                 state.showSettingsSheet = true
             } label: {
@@ -286,6 +303,13 @@ struct MainContentView: View {
                     Text("ferret9d v\(st.version) · \(st.mode.rawValue) · AES-256-GCM")
                         .font(.caption)
                         .foregroundStyle(.secondary)
+                    if let ts = state.totpStatus, ts.enabled {
+                        Text(ts.locked
+                             ? state.t("· 2FA 已锁定", "· 2FA Locked")
+                             : state.t("· 2FA 保护中", "· 2FA Active"))
+                            .font(.caption)
+                            .foregroundStyle(ts.locked ? .orange : .green)
+                    }
                 }
             } else {
                 HStack(spacing: 6) {
@@ -327,7 +351,9 @@ struct Ferret9App: App {
 
         MenuBarExtra {
             VStack(alignment: .leading) {
-                if let st = state.daemonStatus {
+                if state.totpStatus?.locked == true {
+                    Text(state.t("Ferret9 · 已锁定（需动态码解锁）", "Ferret9 · Locked (2FA required)"))
+                } else if let st = state.daemonStatus {
                     Text("Ferret9 v\(st.version) · \(state.t("已纳管 \(st.credentialCount) 条", "\(st.credentialCount) credentials"))")
                 } else {
                     Text(state.t("Ferret9 · 未连接后台服务", "Ferret9 · Daemon offline"))
@@ -345,6 +371,13 @@ struct Ferret9App: App {
                     }
                 }
                 Divider()
+                if state.totpStatus?.enabled == true && state.totpStatus?.locked == false {
+                    Button(state.t("立即锁定 Ferret9", "Lock Ferret9 Now")) {
+                        Task { @MainActor in
+                            _ = try? await state.lockTOTPNow()
+                        }
+                    }
+                }
                 Button(state.t("打开主窗口", "Open Window")) {
                     NSApp.activate(ignoringOtherApps: true)
                     NSApp.windows.first?.makeKeyAndOrderFront(nil)
@@ -355,7 +388,9 @@ struct Ferret9App: App {
                 .keyboardShortcut("q")
             }
         } label: {
-            if !state.pendingApprovals.isEmpty {
+            if state.totpStatus?.locked == true {
+                Image(systemName: "lock.fill")
+            } else if !state.pendingApprovals.isEmpty {
                 Image(systemName: "hand.raised.fill")
             } else {
                 Image(systemName: "key.viewfinder")

@@ -29,6 +29,8 @@ public enum CLICommand: Equatable, Sendable {
     case mcp
     case daemonInstall
     case daemonUninstall
+    case unlock
+    case lock
 }
 
 public struct ParsedCLI: Equatable, Sendable {
@@ -186,6 +188,14 @@ public enum CLIParser {
                 return ParsedCLI(socketPath: socketPath, jsonOutput: jsonOutput, command: .daemonUninstall)
             }
             throw Ferret9Error.invalid("用法：ferret9 daemon <install|uninstall>")
+
+        case "unlock":
+            guard rest.isEmpty else { throw Ferret9Error.invalid("用法：ferret9 unlock（交互式输入 6 位动态码）") }
+            return ParsedCLI(socketPath: socketPath, jsonOutput: jsonOutput, command: .unlock)
+
+        case "lock":
+            guard rest.isEmpty else { throw Ferret9Error.invalid("用法：ferret9 lock") }
+            return ParsedCLI(socketPath: socketPath, jsonOutput: jsonOutput, command: .lock)
 
         default:
             throw Ferret9Error.invalid("未知子命令：\(sub)。运行 ferret9 --help 查看用法")
@@ -350,6 +360,7 @@ public enum CLIParser {
       test <名称>                                          探测指定凭据连通性
       audit [--limit N] [--credential 名称] [--writes]      查询审计日志
       approvals / approve <ID> / deny <ID>                 查看或处理待审批写操作
+      unlock / lock                                        输入动态码解锁 / 立即锁定 Ferret9
       doctor                                               检查服务、加密 Vault、Socket 与自检状态
 
     凭据管理:

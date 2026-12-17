@@ -24,6 +24,8 @@ Every line of cryptography, IPC, and UI uses Apple system frameworks (`CryptoKit
    - `ferret9 guard check <agent>` (native Swift) and `scripts/guard.py` intercept reads of `~/.ferret9`, `~/.kube`, `~/.aws`, `~/.ssh`, `~/.aliyun`, `~/.cloudflare`, `~/.tcloud`, shell RC files, chained shell bypasses (`&&`, `;`, `$(...)`, `$HOME`, `bash -c`), and management subcommands (`ferret9 policy`, `approve`, `delete`, `replace`, `daemon`, `guard`, `inspect`).
 6. **Transparent connectivity probes**:
    - Clicking **测试 / 测试连通** in `Ferret9.app` never silently invokes cloud APIs; it first fetches a read-only `ProbePlan`, displays the exact command and target for explicit confirmation, runs only fixed read-only endpoints, redacts output, and records an audit entry.
+7. **Offline TOTP 2FA Lock (`TOTPManager`)**:
+   - Optional RFC 6238 dynamic-code two-factor lock with customizable lease duration (default 7 days) bound to macOS `kern.bootsessionuuid`. Survives sleep and user logout/login within the lease, automatically re-locks after every shutdown/reboot, expiry, or clock rollback, and blocks **all** `ferret9` operations until unlocked. Persisted encrypted (`totp-auth.f9t`, AES-256-GCM) with brute-force lockout (5 failures → 5 min), single-use time-step anti-replay, 8 one-time recovery codes, and live-code verification required to disable or lengthen the lease.
 
 ### User Mode vs. System Mode Boundaries
 

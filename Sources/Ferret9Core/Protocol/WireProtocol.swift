@@ -44,12 +44,14 @@ public enum Request: Codable, Equatable, Sendable {
     case migrateFromV1(sourceDir: String, overwrite: Bool, dryRun: Bool)
     case exportBackup(passphrase: String)
     case importBackup(backupBase64: String, passphrase: String, overwrite: Bool)
-    case bleStatus
-    case bleScan(durationSeconds: Int?)
-    case bleConfigure(enabled: Bool?, lockTimeoutSeconds: Int?, rssiThreshold: Int?, adminAuthExternalFormBase64: String?)
-    case bleBindDevice(device: BLEObservedDevice)
-    case bleUnbindDevice(deviceId: String, adminAuthExternalFormBase64: String?)
-    case bleManualUnlock(adminAuthExternalFormBase64: String?)
+    case totpStatus
+    case totpBeginSetup(account: String?, leaseDurationSeconds: Int?)
+    case totpConfirmSetup(code: String)
+    case totpCancelSetup
+    case totpUnlock(code: String)
+    case totpLock
+    case totpUpdateLease(leaseDurationSeconds: Int, code: String?)
+    case totpDisable(code: String)
 }
 
 public struct ExecRequest: Codable, Equatable, Sendable {
@@ -99,7 +101,8 @@ public struct Response: Codable, Equatable, Sendable {
     public var probeResult: ProbeResult?
     public var backupBase64: String?
     public var backupImport: BackupImportReport?
-    public var bleStatus: BLEProximityStatus?
+    public var totpStatus: TOTPStatus?
+    public var totpSetup: TOTPSetupChallenge?
 
     public init(
         ok: Bool,
@@ -116,7 +119,8 @@ public struct Response: Codable, Equatable, Sendable {
         probeResult: ProbeResult? = nil,
         backupBase64: String? = nil,
         backupImport: BackupImportReport? = nil,
-        bleStatus: BLEProximityStatus? = nil
+        totpStatus: TOTPStatus? = nil,
+        totpSetup: TOTPSetupChallenge? = nil
     ) {
         self.ok = ok
         self.message = message
@@ -132,7 +136,8 @@ public struct Response: Codable, Equatable, Sendable {
         self.probeResult = probeResult
         self.backupBase64 = backupBase64
         self.backupImport = backupImport
-        self.bleStatus = bleStatus
+        self.totpStatus = totpStatus
+        self.totpSetup = totpSetup
     }
 }
 

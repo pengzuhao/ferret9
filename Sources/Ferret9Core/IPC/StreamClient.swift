@@ -85,9 +85,7 @@ public final class BrokerRouter: @unchecked Sendable {
     public let mode: DaemonMode
     public let socketPath: String
     public let peerTrust: PeerTrustPolicy
-    public let bleManager: BLEProximityManager?
-    public let bleScanTrigger: (@Sendable (Int) -> Void)?
-    public let adminAuthorizer: @Sendable (String?) throws -> Void
+    public let totpManager: TOTPManager?
 
     public init(
         vault: EncryptedVault,
@@ -97,9 +95,7 @@ public final class BrokerRouter: @unchecked Sendable {
         mode: DaemonMode = .user,
         socketPath: String = Ferret9Paths.userSocket,
         peerTrust: PeerTrustPolicy = .strictGUIOnly,
-        bleManager: BLEProximityManager? = nil,
-        bleScanTrigger: (@Sendable (Int) -> Void)? = nil,
-        adminAuthorizer: @escaping @Sendable (String?) throws -> Void = { try AdminAuthorization.verifyExternalForm(base64: $0) }
+        totpManager: TOTPManager? = nil
     ) {
         self.vault = vault
         self.audit = audit
@@ -108,9 +104,35 @@ public final class BrokerRouter: @unchecked Sendable {
         self.mode = mode
         self.socketPath = socketPath
         self.peerTrust = peerTrust
-        self.bleManager = bleManager
-        self.bleScanTrigger = bleScanTrigger
-        self.adminAuthorizer = adminAuthorizer
+        self.totpManager = totpManager
+    }
+
+    private func requireUnlocked(peer: PeerIdentity?, action: String) throws {
+        guard let totpManager else { return }
+        let st = totpManager.status()
+        if st.locked {
+            let reason = "已锁定（\(st.lockReason.displayNameZH)）：请打开 Ferret9.app 或运行 ferret9 unlock 输入 6 位动态码解锁"
+            audit.append(AuditEntry(
+                action: "totp-locked",
+                credential: "*",
+                command: action,
+                blocked: true,
+                status: 2,
+                peerPID: peer?.pid,
+                peerPath: peer?.executablePath,
+                outputPreview: reason
+            ))
+            throw Ferret9Error.refused(reason)
+        }
+    }
+
+    private static func isAllowedWhileTOTPLocked(_ request: Request) -> Bool {
+        switch request {
+        case .ping, .status, .totpStatus, .totpUnlock, .totpDisable:
+            return true
+        default:
+            return false
+        }
     }
 
     private func requireTrustedGUI(peer: PeerIdentity?, credential: String, action: String) throws {
@@ -144,11 +166,16 @@ public final class BrokerRouter: @unchecked Sendable {
 
     public func handleUnary(_ request: Request, peer: PeerIdentity? = nil) -> Response {
         do {
+            if !Self.isAllowedWhileTOTPLocked(request) {
+                try requireUnlocked(peer: peer, action: String(describing: request).prefix(64).description)
+            }
             switch request {
             case .ping:
                 return Response(ok: true, message: "ok", version: Ferret9Paths.version)
 
             case .status:
+                let totpSt = totpManager?.status()
+                let isLocked = totpSt?.locked ?? false
                 let posture = SecurityPosture(
                     zeroResidentMemory: vault.isZeroResident,
                     coreDumpsDisabled: ProcessHardening.isCoreDumpDisabled(),
@@ -161,12 +188,12 @@ public final class BrokerRouter: @unchecked Sendable {
                     mode: mode,
                     vaultPath: vault.fileURL.path,
                     socketPath: socketPath,
-                    credentialCount: (try? vault.count()) ?? 0,
-                    pendingApprovalCount: approvalGate.pendingCount(),
+                    credentialCount: isLocked ? 0 : ((try? vault.count()) ?? 0),
+                    pendingApprovalCount: isLocked ? 0 : approvalGate.pendingCount(),
                     customProviderCount: registry.customCount,
                     securityPosture: posture
                 )
-                return Response(ok: true, message: "ok", version: Ferret9Paths.version, status: st)
+                return Response(ok: true, message: "ok", version: Ferret9Paths.version, status: st, totpStatus: totpSt)
 
             case .list:
                 let items = try vault.list()
@@ -392,100 +419,104 @@ public final class BrokerRouter: @unchecked Sendable {
                 let msg = "恢复完成：新增 \(report.imported) 条，覆盖 \(report.overwritten) 条，跳过 \(report.skippedExisting) 条"
                 return Response(ok: true, message: msg, credentials: try vault.list(), backupImport: report)
 
-            case .bleStatus:
-                guard let bleManager else {
-                    throw Ferret9Error.unavailable("当前服务未启用蓝牙人走自动锁模块")
+            case .totpStatus:
+                guard let totpManager else {
+                    throw Ferret9Error.unavailable("当前服务未启用动态码二次认证模块")
                 }
-                return Response(ok: true, message: "ok", bleStatus: bleManager.status())
+                return Response(ok: true, message: "ok", totpStatus: totpManager.status())
 
-            case .bleScan(let duration):
-                try requireTrustedGUI(peer: peer, credential: "ble", action: "扫描附近蓝牙设备")
-                guard let bleManager else {
-                    throw Ferret9Error.unavailable("当前服务未启用蓝牙人走自动锁模块")
+            case .totpBeginSetup(let account, let leaseSeconds):
+                try requireTrustedGUI(peer: peer, credential: "totp", action: "开启或重置动态码二次认证")
+                guard let totpManager else {
+                    throw Ferret9Error.unavailable("当前服务未启用动态码二次认证模块")
                 }
-                bleScanTrigger?(duration ?? 15)
-                return Response(ok: true, message: "正在扫描已配对与附近蓝牙设备…", bleStatus: bleManager.status())
+                let challenge = try totpManager.beginSetup(account: account, leaseDurationSeconds: leaseSeconds)
+                return Response(ok: true, message: "请使用手机验证器扫描二维码并输入 6 位动态码完成绑定", totpStatus: totpManager.status(), totpSetup: challenge)
 
-            case .bleConfigure(let enabled, let lockTimeoutSeconds, let rssiThreshold, let adminAuthB64):
-                try requireTrustedGUI(peer: peer, credential: "ble", action: "修改蓝牙人走自动锁设置")
-                guard let bleManager else {
-                    throw Ferret9Error.unavailable("当前服务未启用蓝牙人走自动锁模块")
+            case .totpConfirmSetup(let code):
+                try requireTrustedGUI(peer: peer, credential: "totp", action: "确认绑定动态码二次认证")
+                guard let totpManager else {
+                    throw Ferret9Error.unavailable("当前服务未启用动态码二次认证模块")
                 }
-                let needsAdmin = bleManager.requiresAdminAuth(
-                    forEnabled: enabled,
-                    lockTimeoutSeconds: lockTimeoutSeconds,
-                    rssiThreshold: rssiThreshold
-                )
-                if needsAdmin {
-                    try adminAuthorizer(adminAuthB64)
-                }
-                let updated = try bleManager.configure(
-                    enabled: enabled,
-                    lockTimeoutSeconds: lockTimeoutSeconds,
-                    rssiThreshold: rssiThreshold
-                )
+                let st = try totpManager.confirmSetup(code: code)
                 audit.append(AuditEntry(
-                    action: "ble-config",
-                    credential: "ble",
-                    command: "enabled=\(enabled.map(String.init) ?? "-") timeout=\(lockTimeoutSeconds.map(String.init) ?? "-") rssi=\(rssiThreshold.map(String.init) ?? "-") adminVerified=\(needsAdmin)",
+                    action: "totp-enable",
+                    credential: "totp",
+                    command: "leaseSeconds=\(st.leaseDurationSeconds)",
                     approvedByHuman: true,
                     peerPID: peer?.pid,
                     peerPath: peer?.executablePath
                 ))
-                return Response(ok: true, message: "蓝牙人走自动锁配置已更新", bleStatus: updated)
+                return Response(ok: true, message: "动态码二次认证已启用并解锁", totpStatus: st)
 
-            case .bleBindDevice(let device):
-                try requireTrustedGUI(peer: peer, credential: "ble", action: "绑定蓝牙设备")
-                guard let bleManager else {
-                    throw Ferret9Error.unavailable("当前服务未启用蓝牙人走自动锁模块")
+            case .totpCancelSetup:
+                try requireTrustedGUI(peer: peer, credential: "totp", action: "取消动态码绑定")
+                guard let totpManager else {
+                    throw Ferret9Error.unavailable("当前服务未启用动态码二次认证模块")
                 }
-                let updated = try bleManager.bindDevice(device)
+                return Response(ok: true, message: "已取消绑定", totpStatus: totpManager.cancelSetup())
+
+            case .totpUnlock(let code):
+                guard let totpManager else {
+                    throw Ferret9Error.unavailable("当前服务未启用动态码二次认证模块")
+                }
+                let st = try totpManager.unlock(code: code)
                 audit.append(AuditEntry(
-                    action: "ble-bind",
-                    credential: "ble",
-                    command: "device=\(device.name) id=\(device.id)",
+                    action: "totp-unlock",
+                    credential: "totp",
+                    command: "boot=\(st.bootSessionShort) leaseSeconds=\(st.leaseDurationSeconds)",
                     approvedByHuman: true,
                     peerPID: peer?.pid,
                     peerPath: peer?.executablePath
                 ))
-                return Response(ok: true, message: "已绑定蓝牙设备 \(device.name)", bleStatus: updated)
+                return Response(ok: true, message: "二次认证验证通过，已解锁", totpStatus: st)
 
-            case .bleUnbindDevice(let deviceId, let adminAuthB64):
-                try requireTrustedGUI(peer: peer, credential: "ble", action: "解绑蓝牙设备")
-                guard let bleManager else {
-                    throw Ferret9Error.unavailable("当前服务未启用蓝牙人走自动锁模块")
+            case .totpLock:
+                guard let totpManager else {
+                    throw Ferret9Error.unavailable("当前服务未启用动态码二次认证模块")
                 }
-                let needsAdmin = bleManager.requiresAdminAuthForUnbind(deviceId: deviceId)
-                if needsAdmin {
-                    try adminAuthorizer(adminAuthB64)
-                }
-                let updated = try bleManager.unbindDevice(deviceId: deviceId)
+                let st = try totpManager.lockNow()
                 audit.append(AuditEntry(
-                    action: "ble-unbind",
-                    credential: "ble",
-                    command: "deviceId=\(deviceId) adminVerified=\(needsAdmin)",
+                    action: "totp-lock",
+                    credential: "totp",
+                    command: "manual-lock",
                     approvedByHuman: true,
                     peerPID: peer?.pid,
                     peerPath: peer?.executablePath
                 ))
-                return Response(ok: true, message: "已解绑蓝牙设备", bleStatus: updated)
+                return Response(ok: true, message: "已立即锁定 Ferret9", totpStatus: st)
 
-            case .bleManualUnlock(let adminAuthB64):
-                try requireTrustedGUI(peer: peer, credential: "ble", action: "临时解除蓝牙人走自动锁")
-                guard let bleManager else {
-                    throw Ferret9Error.unavailable("当前服务未启用蓝牙人走自动锁模块")
+            case .totpUpdateLease(let leaseSeconds, let code):
+                try requireTrustedGUI(peer: peer, credential: "totp", action: "修改二次认证有效期")
+                guard let totpManager else {
+                    throw Ferret9Error.unavailable("当前服务未启用动态码二次认证模块")
                 }
-                try adminAuthorizer(adminAuthB64)
-                let updated = bleManager.manualUnlock()
+                let st = try totpManager.updateLeaseDuration(seconds: leaseSeconds, code: code)
                 audit.append(AuditEntry(
-                    action: "ble-unlock",
-                    credential: "ble",
-                    command: "manual-unlock adminVerified=true",
+                    action: "totp-config",
+                    credential: "totp",
+                    command: "leaseSeconds=\(st.leaseDurationSeconds)",
                     approvedByHuman: true,
                     peerPID: peer?.pid,
                     peerPath: peer?.executablePath
                 ))
-                return Response(ok: true, message: "已通过管理员验证临时解锁（5 分钟）", bleStatus: updated)
+                return Response(ok: true, message: "二次认证有效期已更新", totpStatus: st)
+
+            case .totpDisable(let code):
+                try requireTrustedGUI(peer: peer, credential: "totp", action: "关闭动态码二次认证")
+                guard let totpManager else {
+                    throw Ferret9Error.unavailable("当前服务未启用动态码二次认证模块")
+                }
+                let st = try totpManager.disable(code: code)
+                audit.append(AuditEntry(
+                    action: "totp-disable",
+                    credential: "totp",
+                    command: "verified-disable",
+                    approvedByHuman: true,
+                    peerPID: peer?.pid,
+                    peerPath: peer?.executablePath
+                ))
+                return Response(ok: true, message: "已验证动态码并关闭二次认证", totpStatus: st)
 
             case .exec:
                 return Response(ok: false, message: "请使用流式接口执行命令")
@@ -502,14 +533,14 @@ public final class BrokerRouter: @unchecked Sendable {
         peer: PeerIdentity?,
         emit: @escaping @Sendable (StreamFrame) -> Void
     ) {
-        if let bleManager {
-            let lockState = bleManager.isProximityLocked()
-            if lockState.locked {
-                let reason = lockState.reason ?? "BLE 近场锁定中（请在 Ferret9.app 解锁或靠近 Mac）"
+        if let totpManager {
+            let st = totpManager.status()
+            if st.locked {
+                let reason = "已锁定（\(st.lockReason.displayNameZH)）：请打开 Ferret9.app 或运行 ferret9 unlock 输入 6 位动态码解锁"
                 emit(.stderr(Data((reason + "\n").utf8)))
                 emit(.exit(status: 2, blocked: true, timedOut: false))
                 audit.append(AuditEntry(
-                    action: "ble-locked",
+                    action: "totp-locked",
                     session: req.session,
                     credential: req.name,
                     command: req.command.joined(separator: " "),

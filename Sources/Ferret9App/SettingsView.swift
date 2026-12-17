@@ -5,7 +5,7 @@ import UniformTypeIdentifiers
 
 enum SettingsSection: String, CaseIterable, Identifiable {
     case service = "服务与安全"
-    case bleProximity = "蓝牙人走自动锁"
+    case totpAuth = "动态码二次认证"
     case guardHooks = "AI Agent 防护"
     case backup = "加密备份与迁移"
     var id: String { rawValue }
@@ -13,7 +13,7 @@ enum SettingsSection: String, CaseIterable, Identifiable {
     func title(isEnglish: Bool) -> String {
         switch self {
         case .service: return isEnglish ? "Service & Security" : "服务与安全"
-        case .bleProximity: return isEnglish ? "Bluetooth Auto-Lock" : "蓝牙人走自动锁"
+        case .totpAuth: return isEnglish ? "TOTP 2FA Lock" : "动态码二次认证"
         case .guardHooks: return isEnglish ? "AI Agent Guard" : "AI Agent 防护"
         case .backup: return isEnglish ? "Encrypted Backup" : "加密备份与迁移"
         }
@@ -30,12 +30,14 @@ final class SettingsSheetModel: ObservableObject {
     @Published var feedback: String = ""
     @Published var feedbackIsError: Bool = false
     @Published var isWorking: Bool = false
-    @Published var bleSearchText: String = ""
-    var liveRefreshTask: Task<Void, Never>?
 
-    deinit {
-        liveRefreshTask?.cancel()
-    }
+    // TOTP 2FA form state
+    @Published var selectedLeaseDays: Int = 7
+    @Published var customLeaseHoursText: String = "168"
+    @Published var useCustomHours: Bool = false
+    @Published var setupVerifyCode: String = ""
+    @Published var leaseVerifyCode: String = ""
+    @Published var disableVerifyCode: String = ""
 }
 
 struct SettingsView: View {
@@ -53,7 +55,10 @@ struct SettingsView: View {
                     Button {
                         model.section = tab
                         model.feedback = ""
-                        syncBLELiveRefresh()
+                        if tab == .totpAuth {
+                            state.refreshTOTPStatus()
+                            syncTOTPLeaseDraft()
+                        }
                     } label: {
                         Text(tab.title(isEnglish: state.isEnglish))
                             .font(.system(size: 12, weight: active ? .semibold : .regular))
@@ -78,8 +83,8 @@ struct SettingsView: View {
                     switch model.section {
                     case .service:
                         serviceSection
-                    case .bleProximity:
-                        bleProximitySection
+                    case .totpAuth:
+                        totpAuthSection
                     case .guardHooks:
                         guardSection
                     case .backup:
@@ -127,12 +132,8 @@ struct SettingsView: View {
                 state.openSettingsSectionRaw = ""
             }
             state.refreshAgentGuards()
-            state.refreshBLEStatus()
-            syncBLELiveRefresh()
-        }
-        .onDisappear {
-            model.liveRefreshTask?.cancel()
-            model.liveRefreshTask = nil
+            state.refreshTOTPStatus()
+            syncTOTPLeaseDraft()
         }
     }
 
@@ -489,45 +490,37 @@ struct SettingsView: View {
         }
     }
 
-    // MARK: - Section 2: Zero-App Bluetooth Proximity Auto-Lock
+    // MARK: - Section 2: TOTP Two-Factor Authentication
 
-    private var bleProximitySection: some View {
-        let bs = state.bleStatus
-        let isEnabled = bs?.enabled ?? false
-        let timeout = bs?.lockTimeoutSeconds ?? 45
-        let rssiThreshold = bs?.rssiThreshold ?? -75
-        let isLocked = bs?.isLocked ?? false
-        let boundDevices = bs?.devices ?? []
-        let discovered = (bs?.discoveredDevices ?? []).filter { !$0.bound }
-        let scanning = bs?.scanning ?? false
-
-        let primaryOnlineDevice = boundDevices.first(where: { $0.reachable == true })
-        let bannerColor: Color = {
-            if !isEnabled { return .secondary }
-            if boundDevices.isEmpty { return .orange }
-            return isLocked ? .orange : .green
-        }()
-        let bannerTitle: String = {
-            if !isEnabled {
-                return state.t("未启用（开启免密，关闭需 macOS 管理员权限）", "Disabled (one-click enable, Admin auth to disable)")
-            }
-            if boundDevices.isEmpty {
-                return state.t("已启用 · 请先绑定 1 台设备才会生效", "Enabled · Bind a device below to activate")
-            }
-            if isLocked {
-                return state.t("已自动锁定 · 绑定设备离场超过 \(timeout)s", "Locked · Bound device away > \(timeout)s")
-            }
-            if let dev = primaryOnlineDevice {
-                let rssiPart = dev.lastRSSI.map { " \($0) dBm" } ?? ""
-                let relPart = formatRelativeTime(dev.lastSeenAt)
-                return state.t("保护中 · \(dev.name)\(rssiPart)（\(relPart)）", "Protected · \(dev.name)\(rssiPart) (\(relPart))")
-            }
-            return state.t("保护中 · 临时解锁生效中", "Protected · Temporary admin unlock active")
-        }()
+    private var totpAuthSection: some View {
+        let ts = state.totpStatus
+        let isEnabled = ts?.enabled ?? false
+        let isLocked = ts?.locked ?? false
+        let currentLeaseSeconds = ts?.leaseDurationSeconds ?? TOTPManager.defaultLeaseSeconds
 
         return VStack(alignment: .leading, spacing: 14) {
-            settingsCard(title: state.t("蓝牙人走自动锁", "Bluetooth Proximity Auto-Lock")) {
-                // Single unified real-time status strip (always consistent with lock state)
+            settingsCard(title: state.t("动态码二次认证（TOTP / RFC 6238）", "Dynamic Code 2FA (TOTP / RFC 6238)")) {
+                let bannerColor: Color = !isEnabled ? .secondary : (isLocked ? .orange : .green)
+                let bannerTitle: String = {
+                    if !isEnabled {
+                        return state.t(
+                            "未开启（开启后关机重启必验证，锁屏与注销在有效期内免重复验证）",
+                            "Disabled (enforces 2FA on reboot; survives lock & logout within lease)"
+                        )
+                    }
+                    if isLocked {
+                        return state.t(
+                            "已锁定 · \(ts?.lockReason.displayNameZH ?? "")",
+                            "Locked · \(ts?.lockReason.displayNameEN ?? "")"
+                        )
+                    }
+                    let remText = formatRemainingDuration(ts?.remainingSeconds ?? 0)
+                    return state.t(
+                        "保护中 · 已解锁（剩余 \(remText) · 开机会话 \(ts?.bootSessionShort ?? "-")）",
+                        "Active · Unlocked (\(remText) left · boot \(ts?.bootSessionShort ?? "-"))"
+                    )
+                }()
+
                 HStack(spacing: 10) {
                     Circle()
                         .fill(bannerColor)
@@ -537,275 +530,297 @@ struct SettingsView: View {
                         .foregroundStyle(isEnabled ? bannerColor : .secondary)
                         .lineLimit(2)
                     Spacer()
-                    if isLocked {
+                    if isEnabled && !isLocked {
                         Button {
                             runSettingsTask {
-                                try await state.unlockBLEManually()
+                                try await state.lockTOTPNow()
                             }
                         } label: {
-                            Label(state.t("管理员临时解锁", "Admin Unlock"), systemImage: "lock.shield")
+                            Label(state.t("立即锁定", "Lock Now"), systemImage: "lock.fill")
                         }
-                        .buttonStyle(.borderedProminent)
-                        .tint(.orange)
+                        .buttonStyle(.bordered)
                         .controlSize(.small)
-                    } else {
-                        Text(bs?.bluetoothState ?? "disabled")
-                            .font(.system(size: 11, design: .monospaced))
-                            .padding(.horizontal, 8)
-                            .padding(.vertical, 3)
-                            .background(Color.secondary.opacity(0.12), in: Capsule())
                     }
                 }
                 .padding(10)
                 .background(bannerColor.opacity(0.08), in: RoundedRectangle(cornerRadius: 8))
 
-                HStack(spacing: 12) {
-                    Toggle(
-                        state.t("启用自动锁（开免密 / 关需管理员权限）", "Enable Auto-Lock (Admin auth required to turn off)"),
-                        isOn: Binding(
-                            get: { isEnabled },
-                            set: { next in
-                                runSettingsTask {
-                                    try await state.updateBLEConfig(enabled: next, lockTimeoutSeconds: nil, rssiThreshold: nil)
-                                }
-                            }
-                        )
-                    )
-                    .toggleStyle(.switch)
-                    Spacer()
-                }
-
-                Divider()
-
-                HStack(spacing: 16) {
-                    HStack(spacing: 6) {
-                        Text(state.t("离场超时", "Timeout"))
-                            .font(.caption)
-                            .foregroundStyle(.secondary)
-                        Picker(
-                            "",
-                            selection: Binding(
-                                get: { timeout },
-                                set: { next in
-                                    runSettingsTask {
-                                        try await state.updateBLEConfig(enabled: nil, lockTimeoutSeconds: next, rssiThreshold: nil)
-                                    }
-                                }
-                            )
-                        ) {
-                            Text("30s").tag(30)
-                            Text("45s").tag(45)
-                            Text("60s").tag(60)
-                            Text("120s").tag(120)
-                            Text("300s").tag(300)
-                        }
-                        .labelsHidden()
-                        .frame(width: 82)
-                    }
-
-                    HStack(spacing: 6) {
-                        Text(state.t("距离阈值", "RSSI"))
-                            .font(.caption)
-                            .foregroundStyle(.secondary)
-                        Picker(
-                            "",
-                            selection: Binding(
-                                get: { rssiThreshold },
-                                set: { next in
-                                    runSettingsTask {
-                                        try await state.updateBLEConfig(enabled: nil, lockTimeoutSeconds: nil, rssiThreshold: next)
-                                    }
-                                }
-                            )
-                        ) {
-                            Text(state.t("近 (-65 dBm)", "Near (-65)")).tag(-65)
-                            Text(state.t("标准 (-75 dBm)", "Normal (-75)")).tag(-75)
-                            Text(state.t("远 (-85 dBm)", "Far (-85)")).tag(-85)
-                        }
-                        .labelsHidden()
-                        .frame(width: 122)
-                    }
-
-                    Spacer()
-                }
-
                 Text(state.t(
-                    "手机无需装 App，后台自动探测蓝牙信号；审批继续仅走本机 AgentGuard 与 Touch ID。页面每 3 秒自动刷新状态。",
-                    "Zero mobile app needed; approvals stay local via AgentGuard & Touch ID. Status auto-refreshes every 3s."
+                    "兼容 Apple 密码、1Password、Google Authenticator 等所有标准验证器，100% 离线验证。未通过动态码验证前，所有 ferret9 CLI 命令与凭据查看均会被彻底拒绝。",
+                    "Works offline with Apple Passwords, 1Password, Google Authenticator, etc. Blocks all ferret9 CLI commands and vault access until verified."
                 ))
                 .font(.caption)
                 .foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
             }
 
-            settingsCard(title: state.t("已绑定设备", "Bound Devices")) {
-                if boundDevices.isEmpty {
-                    Text(state.t("暂未绑定设备。请从下方扫描列表一键绑定你的手机（绑定前不会触发自动锁）。", "No bound devices yet. Scan below and bind your phone."))
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
+            if !isEnabled {
+                if let setup = state.pendingTOTPSetup {
+                    totpSetupFlowCard(setup)
                 } else {
-                    ForEach(boundDevices) { dev in
-                        let inRange = (dev.reachable == true)
-                        HStack(spacing: 10) {
-                            Image(systemName: dev.source == .bleAdvertisement ? "wave.3.right" : "iphone")
-                                .foregroundStyle(inRange ? .green : .orange)
-                            VStack(alignment: .leading, spacing: 2) {
-                                HStack(spacing: 6) {
-                                    Text(dev.name)
-                                        .font(.system(size: 12, weight: .semibold))
-                                    Text(sourceLabel(dev.source))
-                                        .font(.system(size: 10, weight: .medium))
-                                        .padding(.horizontal, 6)
-                                        .padding(.vertical, 1)
-                                        .background(Color.secondary.opacity(0.12), in: Capsule())
-                                    Text(inRange ? state.t("近场在线", "In Range") : state.t("已离场", "Away"))
-                                        .font(.system(size: 10, weight: .semibold))
-                                        .padding(.horizontal, 6)
-                                        .padding(.vertical, 1)
-                                        .background((inRange ? Color.green : Color.orange).opacity(0.14), in: Capsule())
-                                        .foregroundStyle(inRange ? .green : .orange)
-                                }
-                                let rssiText = dev.lastRSSI.map { "\($0) dBm" } ?? "-"
-                                let addrText = dev.address ?? dev.peripheralUUID ?? dev.id
-                                let seenText = formatRelativeTime(dev.lastSeenAt)
-                                Text("RSSI \(rssiText) · \(addrText) · \(seenText)")
-                                    .font(.system(size: 11, design: .monospaced))
-                                    .foregroundStyle(.secondary)
-                                    .lineLimit(1)
+                    settingsCard(title: state.t("启用动态码二次认证", "Enable TOTP 2FA")) {
+                        leasePickerRow(currentSeconds: currentLeaseSeconds)
+
+                        Button {
+                            let secs = desiredLeaseSeconds()
+                            runSettingsTask {
+                                _ = try await state.beginTOTPSetup(leaseDurationSeconds: secs)
+                                return state.t(
+                                    "请用手机验证器扫描下方二维码，保存应急恢复码，并输入当前 6 位动态码完成绑定。",
+                                    "Scan the QR code below, save your recovery codes, and enter a 6-digit code to finish setup."
+                                )
                             }
+                        } label: {
+                            Label(state.t("生成绑定二维码并开启", "Generate QR Code & Setup"), systemImage: "qrcode")
+                        }
+                        .buttonStyle(.borderedProminent)
+                        .tint(.orange)
+                        .disabled(model.isWorking)
+                    }
+                }
+            } else {
+                // Validity customization card
+                settingsCard(title: state.t("认证有效期设置（默认 7 天）", "Session Validity Duration (Default 7 Days)")) {
+                    leasePickerRow(currentSeconds: currentLeaseSeconds)
+
+                    let targetSecs = desiredLeaseSeconds()
+                    let isLengthening = targetSecs > currentLeaseSeconds
+
+                    if isLengthening {
+                        Text(state.t(
+                            "延长有效期属于降低保护强度，需要输入当前 6 位动态码确认；缩短有效期免验证立即生效。",
+                            "Lengthening validity requires a live 6-digit TOTP code; shortening takes effect immediately."
+                        ))
+                        .font(.caption)
+                        .foregroundStyle(.orange)
+
+                        TextField(state.t("输入 6 位动态码以延长有效期", "Enter 6-digit code to lengthen"), text: $model.leaseVerifyCode)
+                            .textFieldStyle(.roundedBorder)
+                            .font(.system(size: 13, design: .monospaced))
+                            .frame(width: 240)
+                    }
+
+                    HStack(spacing: 10) {
+                        Button(state.t("保存有效期", "Save Validity")) {
+                            let secs = targetSecs
+                            let code = isLengthening ? model.leaseVerifyCode : nil
+                            runSettingsTask {
+                                let msg = try await state.updateTOTPLease(seconds: secs, code: code)
+                                model.leaseVerifyCode = ""
+                                return msg
+                            }
+                        }
+                        .buttonStyle(.borderedProminent)
+                        .tint(.orange)
+                        .disabled(
+                            model.isWorking
+                            || targetSecs == currentLeaseSeconds
+                            || (isLengthening && model.leaseVerifyCode.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                        )
+
+                        if let remRecovery = ts?.recoveryCodesRemaining {
                             Spacer()
-                            Button {
-                                runSettingsTask {
-                                    try await state.unbindBLEDevice(dev.id)
-                                }
-                            } label: {
-                                if isEnabled {
-                                    Label(state.t("解绑", "Unbind"), systemImage: "lock.fill")
-                                } else {
-                                    Text(state.t("解绑", "Unbind"))
-                                }
-                            }
-                            .buttonStyle(.bordered)
-                            .controlSize(.small)
+                            Text(state.t("剩余应急恢复码：\(remRecovery) 组", "Recovery codes left: \(remRecovery)"))
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
                         }
                     }
                 }
-            }
 
-            settingsCard(title: state.t("发现附近设备", "Discover Nearby Devices")) {
-                HStack(spacing: 10) {
-                    Button {
-                        runSettingsTask {
-                            try await state.startBLEScan(durationSeconds: 15)
-                        }
-                    } label: {
-                        HStack(spacing: 6) {
-                            if scanning {
-                                ProgressView()
-                                    .controlSize(.small)
-                                Text(state.t("扫描中（15s）…", "Scanning (15s)…"))
-                            } else {
-                                Image(systemName: "dot.radiowaves.left.and.right")
-                                Text(state.t("扫描附近设备（15s）", "Scan Nearby (15s)"))
-                            }
-                        }
-                    }
-                    .buttonStyle(.borderedProminent)
-                    .disabled(scanning)
-
-                    Spacer()
-
-                    TextField(state.t("筛选名称/MAC…", "Filter name/MAC…"), text: $model.bleSearchText)
-                        .textFieldStyle(.roundedBorder)
-                        .frame(width: 160)
-                }
-
-                let query = model.bleSearchText.trimmingCharacters(in: .whitespacesAndNewlines)
-                let visibleDiscovered = query.isEmpty ? discovered : discovered.filter { dev in
-                    dev.name.localizedCaseInsensitiveContains(query)
-                        || (dev.address?.localizedCaseInsensitiveContains(query) ?? false)
-                        || (dev.peripheralUUID?.localizedCaseInsensitiveContains(query) ?? false)
-                }
-
-                if visibleDiscovered.isEmpty {
+                // Disable 2FA card (requires live TOTP / recovery code)
+                settingsCard(title: state.t("关闭二次认证（需先验证动态码）", "Disable 2FA (Code Required)")) {
                     Text(state.t(
-                        discovered.isEmpty
-                            ? "点击「扫描附近设备」发现经典蓝牙手机与系统已配对设备（Android 手机首次绑定时请短暂打开手机「设置 → 蓝牙」页面）。"
-                            : "没有匹配「\(query)」的未绑定设备。",
-                        discovered.isEmpty
-                            ? "Click Scan to discover nearby Classic Bluetooth phones and paired devices."
-                            : "No unbound devices match \"\(query)\"."
+                        "为防止他人或自动化脚本擅自关闭保护，关闭二次认证前必须输入当前有效的 6 位动态码或应急恢复码。",
+                        "To prevent unauthorized tampering, disabling 2FA requires a valid 6-digit TOTP code or recovery code."
                     ))
                     .font(.caption)
                     .foregroundStyle(.secondary)
-                } else {
-                    ForEach(visibleDiscovered) { dev in
-                        HStack(spacing: 10) {
-                            Image(systemName: dev.source == .bleAdvertisement ? "antenna.radiowaves.left.and.right" : "laptopcomputer.and.iphone")
-                                .foregroundStyle(.secondary)
-                            VStack(alignment: .leading, spacing: 2) {
-                                HStack(spacing: 6) {
-                                    Text(dev.name)
-                                        .font(.system(size: 12, weight: .semibold))
-                                    Text(sourceLabel(dev.source))
-                                        .font(.system(size: 10))
-                                        .padding(.horizontal, 6)
-                                        .padding(.vertical, 1)
-                                        .background(Color.secondary.opacity(0.12), in: Capsule())
-                                }
-                                let rssiText = dev.rssi.map { "\($0) dBm" } ?? "-"
-                                let addrText = dev.address ?? dev.peripheralUUID ?? dev.id
-                                Text("RSSI \(rssiText) · \(addrText)")
-                                    .font(.system(size: 11, design: .monospaced))
-                                    .foregroundStyle(.secondary)
-                                    .lineLimit(1)
+                    .fixedSize(horizontal: false, vertical: true)
+
+                    HStack(spacing: 10) {
+                        TextField(state.t("输入 6 位动态码或恢复码", "6-digit code or recovery code"), text: $model.disableVerifyCode)
+                            .textFieldStyle(.roundedBorder)
+                            .font(.system(size: 13, design: .monospaced))
+                            .frame(width: 240)
+
+                        Button(role: .destructive) {
+                            let code = model.disableVerifyCode
+                            runSettingsTask {
+                                let msg = try await state.disableTOTP(code: code)
+                                model.disableVerifyCode = ""
+                                return msg
                             }
-                            Spacer()
-                            Button(state.t("绑定", "Bind")) {
-                                runSettingsTask {
-                                    try await state.bindBLEDevice(dev)
-                                }
-                            }
-                            .buttonStyle(.bordered)
-                            .controlSize(.small)
+                        } label: {
+                            Label(state.t("验证并关闭二次认证", "Verify & Disable 2FA"), systemImage: "lock.open")
                         }
+                        .buttonStyle(.bordered)
+                        .disabled(model.isWorking || model.disableVerifyCode.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
                     }
                 }
             }
         }
     }
 
-    private func sourceLabel(_ source: BLEDeviceSource) -> String {
-        switch source {
-        case .pairedClassic: return state.t("系统已配对", "Paired")
-        case .classicBluetooth: return state.t("经典蓝牙", "Classic BT")
-        case .bleAdvertisement: return "BLE"
-        }
-    }
+    private func totpSetupFlowCard(_ setup: TOTPSetupChallenge) -> some View {
+        settingsCard(title: state.t("扫码绑定并验证（未验证前不会锁定）", "Scan QR & Confirm Setup")) {
+            HStack(alignment: .top, spacing: 16) {
+                QRCodeImageView(content: setup.otpauthURI, size: 150)
 
-    private func formatRelativeTime(_ iso: String?) -> String {
-        guard let iso, let date = ISO8601DateFormatter().date(from: iso) else {
-            return state.t("从未检测到", "never seen")
-        }
-        let secs = max(0, Int(Date().timeIntervalSince(date)))
-        if secs < 5 { return state.t("刚刚", "just now") }
-        if secs < 60 { return state.t("\(secs) 秒前", "\(secs)s ago") }
-        let mins = secs / 60
-        if mins < 60 { return state.t("\(mins) 分钟前", "\(mins)m ago") }
-        let hrs = mins / 60
-        return state.t("\(hrs) 小时前", "\(hrs)h ago")
-    }
+                VStack(alignment: .leading, spacing: 8) {
+                    Text(state.t("1. 用手机验证器扫描左侧二维码", "1. Scan this QR code with your authenticator app"))
+                        .font(.system(size: 12, weight: .semibold))
+                    Text(state.t("账号：\(setup.account)", "Account: \(setup.account)"))
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
 
-    private func syncBLELiveRefresh() {
-        model.liveRefreshTask?.cancel()
-        model.liveRefreshTask = nil
-        guard model.section == .bleProximity else { return }
-        state.refreshBLEStatus()
-        model.liveRefreshTask = Task { @MainActor in
-            while !Task.isCancelled {
-                try? await Task.sleep(nanoseconds: 3_000_000_000)
-                if Task.isCancelled { break }
-                state.refreshBLEStatus()
+                    HStack(spacing: 6) {
+                        Text(setup.secretBase32)
+                            .font(.system(size: 11, design: .monospaced))
+                            .textSelection(.enabled)
+                            .padding(.horizontal, 6)
+                            .padding(.vertical, 3)
+                            .background(Color(nsColor: .controlBackgroundColor), in: RoundedRectangle(cornerRadius: 4))
+                        Button(state.t("复制密钥", "Copy Key")) {
+                            NSPasteboard.general.clearContents()
+                            NSPasteboard.general.setString(setup.secretBase32, forType: .string)
+                            model.feedback = state.t("已复制手动绑定密钥", "Copied manual setup key")
+                            model.feedbackIsError = false
+                        }
+                        .buttonStyle(.bordered)
+                        .controlSize(.mini)
+                    }
+
+                    Divider()
+
+                    Text(state.t("2. 妥善保存 8 组一次性应急恢复码（仅展示一次）", "2. Save these 8 one-time recovery codes (shown once)"))
+                        .font(.system(size: 12, weight: .semibold))
+
+                    LazyVGrid(columns: [GridItem(.flexible()), GridItem(.flexible())], alignment: .leading, spacing: 4) {
+                        ForEach(setup.recoveryCodes, id: \.self) { code in
+                            Text(code)
+                                .font(.system(size: 11, design: .monospaced))
+                                .textSelection(.enabled)
+                        }
+                    }
+                    .padding(8)
+                    .background(Color(nsColor: .controlBackgroundColor).opacity(0.8), in: RoundedRectangle(cornerRadius: 6))
+
+                    Button(state.t("复制全部恢复码", "Copy All Recovery Codes")) {
+                        NSPasteboard.general.clearContents()
+                        NSPasteboard.general.setString(setup.recoveryCodes.joined(separator: "\n"), forType: .string)
+                        model.feedback = state.t("已复制 8 组应急恢复码，请立即存到安全处", "Copied all 8 recovery codes")
+                        model.feedbackIsError = false
+                    }
+                    .buttonStyle(.bordered)
+                    .controlSize(.small)
+                }
+            }
+
+            Divider()
+
+            HStack(spacing: 10) {
+                TextField(state.t("3. 输入手机上的 6 位动态码", "3. Enter 6-digit code"), text: $model.setupVerifyCode)
+                    .textFieldStyle(.roundedBorder)
+                    .font(.system(size: 14, design: .monospaced))
+                    .frame(width: 220)
+
+                Button {
+                    let code = model.setupVerifyCode
+                    runSettingsTask {
+                        let msg = try await state.confirmTOTPSetup(code: code)
+                        model.setupVerifyCode = ""
+                        return msg
+                    }
+                } label: {
+                    Text(state.t("验证并正式开启", "Verify & Enable"))
+                }
+                .buttonStyle(.borderedProminent)
+                .tint(.orange)
+                .disabled(model.isWorking || model.setupVerifyCode.filter(\.isNumber).count != 6)
+
+                Button(state.t("取消", "Cancel")) {
+                    Task { @MainActor in
+                        await state.cancelTOTPSetup()
+                        model.setupVerifyCode = ""
+                    }
+                }
+                .buttonStyle(.bordered)
             }
         }
+    }
+
+    private func leasePickerRow(currentSeconds: Int) -> some View {
+        VStack(alignment: .leading, spacing: 8) {
+            HStack(spacing: 10) {
+                Text(state.t("认证有效期", "Validity"))
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .frame(width: 68, alignment: .trailing)
+
+                Picker("", selection: $model.selectedLeaseDays) {
+                    Text(state.t("1 天", "1 day")).tag(1)
+                    Text(state.t("3 天", "3 days")).tag(3)
+                    Text(state.t("7 天（默认）", "7 days (Default)")).tag(7)
+                    Text(state.t("14 天", "14 days")).tag(14)
+                    Text(state.t("30 天", "30 days")).tag(30)
+                    Text(state.t("自定义小时", "Custom hours")).tag(0)
+                }
+                .labelsHidden()
+                .frame(width: 148)
+                .onChange(of: model.selectedLeaseDays) { _, next in
+                    model.useCustomHours = (next == 0)
+                    if next > 0 {
+                        model.customLeaseHoursText = "\(next * 24)"
+                    }
+                }
+
+                if model.useCustomHours {
+                    TextField("1 - 2160", text: $model.customLeaseHoursText)
+                        .textFieldStyle(.roundedBorder)
+                        .frame(width: 84)
+                    Text(state.t("小时（1~2160）", "hours (1-2160)"))
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
+
+                Spacer()
+            }
+        }
+    }
+
+    private func desiredLeaseSeconds() -> Int {
+        if model.useCustomHours {
+            let hrs = max(1, min(90 * 24, Int(model.customLeaseHoursText.trimmingCharacters(in: .whitespaces)) ?? 168))
+            return hrs * 3_600
+        }
+        return max(1, model.selectedLeaseDays) * 86_400
+    }
+
+    private func syncTOTPLeaseDraft() {
+        let secs = state.totpStatus?.leaseDurationSeconds ?? TOTPManager.defaultLeaseSeconds
+        let presetDays = [1, 3, 7, 14, 30]
+        if secs % 86_400 == 0, presetDays.contains(secs / 86_400) {
+            model.selectedLeaseDays = secs / 86_400
+            model.useCustomHours = false
+            model.customLeaseHoursText = "\(secs / 3_600)"
+        } else {
+            model.selectedLeaseDays = 0
+            model.useCustomHours = true
+            model.customLeaseHoursText = "\(max(1, secs / 3_600))"
+        }
+    }
+
+    private func formatRemainingDuration(_ seconds: Int) -> String {
+        if seconds <= 60 { return state.t("< 1 分钟", "< 1m") }
+        let days = seconds / 86_400
+        let hours = (seconds % 86_400) / 3_600
+        let mins = (seconds % 3_600) / 60
+        if days > 0 {
+            return state.t("\(days) 天 \(hours) 小时", "\(days)d \(hours)h")
+        }
+        if hours > 0 {
+            return state.t("\(hours) 小时 \(mins) 分钟", "\(hours)h \(mins)m")
+        }
+        return state.t("\(mins) 分钟", "\(mins)m")
     }
 }

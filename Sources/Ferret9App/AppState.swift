@@ -86,7 +86,8 @@ final class AppState: ObservableObject {
     }
     @Published var requireBiometricForApprovals: Bool = true
     @Published var agentGuards: [AgentGuardStatus] = []
-    @Published var bleStatus: BLEProximityStatus?
+    @Published var totpStatus: TOTPStatus?
+    @Published var pendingTOTPSetup: TOTPSetupChallenge?
 
     @Published var probeSheetCredential: CredentialSummary?
     @Published var activeProbePlan: ProbePlan?
@@ -221,17 +222,29 @@ final class AppState: ObservableObject {
 
     func reloadAll() {
         runAction {
-            async let statusRes = BrokerClient.callAsync(.status)
+            let st = try await BrokerClient.callAsync(.status)
+            self.daemonStatus = st.status
+            self.totpStatus = st.totpStatus
+
+            if st.totpStatus?.locked == true {
+                self.credentials = []
+                self.audits = []
+                self.pendingApprovals = []
+                self.selection = nil
+                self.statusMessage = self.isEnglish
+                    ? (st.totpStatus?.lockReason.displayNameEN ?? "Locked")
+                    : (st.totpStatus?.lockReason.displayNameZH ?? "已锁定")
+                return
+            }
+
             async let listRes = BrokerClient.callAsync(.list)
             async let auditRes = BrokerClient.callAsync(.auditList(limit: 200, credential: nil, session: nil, onlyWrites: false))
             async let approvalRes = BrokerClient.callAsync(.pendingApprovals)
 
-            let st = try await statusRes
             let list = try await listRes
             let aud = try await auditRes
             let app = try await approvalRes
 
-            self.daemonStatus = st.status
             if list.ok {
                 self.credentials = list.credentials
                 if self.selection == nil, let first = list.credentials.first {
@@ -621,94 +634,89 @@ final class AppState: ObservableObject {
         return res.message
     }
 
-    func refreshBLEStatus() {
+    func refreshTOTPStatus() {
         Task { @MainActor in
-            if let res = try? await BrokerClient.callAsync(.bleStatus, timeoutSeconds: 4), res.ok {
-                self.bleStatus = res.bleStatus
+            if let res = try? await BrokerClient.callAsync(.totpStatus, timeoutSeconds: 4), res.ok {
+                let wasLocked = self.totpStatus?.locked ?? false
+                self.totpStatus = res.totpStatus
+                if wasLocked && (res.totpStatus?.locked == false) {
+                    self.reloadAll()
+                }
             }
         }
     }
 
-    func startBLEScan(durationSeconds: Int = 15) async throws -> String {
-        let res = try await BrokerClient.callAsync(.bleScan(durationSeconds: durationSeconds), timeoutSeconds: 6)
-        guard res.ok else { throw Ferret9Error.unavailable(res.message) }
-        self.bleStatus = res.bleStatus
-        return res.message
-    }
-
-    func updateBLEConfig(enabled: Bool?, lockTimeoutSeconds: Int?, rssiThreshold: Int?) async throws -> String {
-        let current = bleStatus
-        let currentlyEnabled = current?.enabled ?? false
-        let currentTimeout = current?.lockTimeoutSeconds ?? 45
-        let currentRSSI = current?.rssiThreshold ?? -75
-        let needsAdmin = currentlyEnabled && (
-            enabled == false
-            || (lockTimeoutSeconds.map { $0 > currentTimeout } ?? false)
-            || (rssiThreshold.map { $0 < currentRSSI } ?? false)
-        )
-
-        var grant: AdminAuthGrant?
-        if needsAdmin {
-            let prompt = enabled == false
-                ? "验证 macOS 管理员权限以关闭蓝牙人走自动锁。"
-                : "验证 macOS 管理员权限以放宽蓝牙人走自动锁阈值。"
-            grant = try await Task.detached(priority: .userInitiated) {
-                try AdminAuthorization.requestAdminGrant(prompt: prompt)
-            }.value
-        }
-        defer { grant?.release() }
-
+    func beginTOTPSetup(leaseDurationSeconds: Int) async throws -> TOTPSetupChallenge {
         let res = try await BrokerClient.callAsync(
-            .bleConfigure(
-                enabled: enabled,
-                lockTimeoutSeconds: lockTimeoutSeconds,
-                rssiThreshold: rssiThreshold,
-                adminAuthExternalFormBase64: grant?.externalFormBase64
-            ),
-            timeoutSeconds: 8
-        )
-        guard res.ok else { throw Ferret9Error.unavailable(res.message) }
-        self.bleStatus = res.bleStatus
-        return res.message
-    }
-
-    func bindBLEDevice(_ device: BLEObservedDevice) async throws -> String {
-        let res = try await BrokerClient.callAsync(.bleBindDevice(device: device), timeoutSeconds: 6)
-        guard res.ok else { throw Ferret9Error.unavailable(res.message) }
-        self.bleStatus = res.bleStatus
-        return res.message
-    }
-
-    func unbindBLEDevice(_ deviceId: String) async throws -> String {
-        var grant: AdminAuthGrant?
-        if bleStatus?.enabled == true {
-            grant = try await Task.detached(priority: .userInitiated) {
-                try AdminAuthorization.requestAdminGrant(prompt: "验证 macOS 管理员权限以解绑蓝牙设备。")
-            }.value
-        }
-        defer { grant?.release() }
-
-        let res = try await BrokerClient.callAsync(
-            .bleUnbindDevice(deviceId: deviceId, adminAuthExternalFormBase64: grant?.externalFormBase64),
+            .totpBeginSetup(account: nil, leaseDurationSeconds: leaseDurationSeconds),
             timeoutSeconds: 6
         )
+        guard res.ok, let challenge = res.totpSetup else {
+            throw Ferret9Error.unavailable(res.message)
+        }
+        self.totpStatus = res.totpStatus
+        self.pendingTOTPSetup = challenge
+        return challenge
+    }
+
+    func confirmTOTPSetup(code: String) async throws -> String {
+        let res = try await BrokerClient.callAsync(.totpConfirmSetup(code: code), timeoutSeconds: 6)
         guard res.ok else { throw Ferret9Error.unavailable(res.message) }
-        self.bleStatus = res.bleStatus
+        self.totpStatus = res.totpStatus
+        self.pendingTOTPSetup = nil
+        self.statusMessage = res.message
         return res.message
     }
 
-    func unlockBLEManually() async throws -> String {
-        let grant = try await Task.detached(priority: .userInitiated) {
-            try AdminAuthorization.requestAdminGrant(prompt: "验证 macOS 管理员权限以临时解锁蓝牙人走自动锁。")
-        }.value
-        defer { grant.release() }
+    func cancelTOTPSetup() async {
+        self.pendingTOTPSetup = nil
+        if let res = try? await BrokerClient.callAsync(.totpCancelSetup, timeoutSeconds: 4), res.ok {
+            self.totpStatus = res.totpStatus
+        }
+    }
 
-        let res = try await BrokerClient.callAsync(
-            .bleManualUnlock(adminAuthExternalFormBase64: grant.externalFormBase64),
-            timeoutSeconds: 6
-        )
+    func unlockTOTP(code: String) async throws -> String {
+        let res = try await BrokerClient.callAsync(.totpUnlock(code: code), timeoutSeconds: 6)
+        guard res.ok else {
+            self.refreshTOTPStatus()
+            throw Ferret9Error.refused(res.message)
+        }
+        self.totpStatus = res.totpStatus
+        self.statusMessage = res.message
+        self.reloadAll()
+        return res.message
+    }
+
+    func lockTOTPNow() async throws -> String {
+        let res = try await BrokerClient.callAsync(.totpLock, timeoutSeconds: 6)
         guard res.ok else { throw Ferret9Error.unavailable(res.message) }
-        self.bleStatus = res.bleStatus
+        self.totpStatus = res.totpStatus
+        self.credentials = []
+        self.audits = []
+        self.pendingApprovals = []
+        self.selection = nil
+        self.showSettingsSheet = false
+        self.statusMessage = res.message
+        return res.message
+    }
+
+    func updateTOTPLease(seconds: Int, code: String?) async throws -> String {
+        let res = try await BrokerClient.callAsync(.totpUpdateLease(leaseDurationSeconds: seconds, code: code), timeoutSeconds: 6)
+        guard res.ok else { throw Ferret9Error.refused(res.message) }
+        self.totpStatus = res.totpStatus
+        self.statusMessage = res.message
+        return res.message
+    }
+
+    func disableTOTP(code: String) async throws -> String {
+        let res = try await BrokerClient.callAsync(.totpDisable(code: code), timeoutSeconds: 6)
+        guard res.ok else {
+            self.refreshTOTPStatus()
+            throw Ferret9Error.refused(res.message)
+        }
+        self.totpStatus = res.totpStatus
+        self.pendingTOTPSetup = nil
+        self.statusMessage = res.message
         return res.message
     }
 
@@ -717,6 +725,23 @@ final class AppState: ObservableObject {
             while !Task.isCancelled {
                 try? await Task.sleep(nanoseconds: 1_500_000_000)
                 guard let self else { break }
+                if let totpRes = try? await BrokerClient.callAsync(.totpStatus, timeoutSeconds: 3), totpRes.ok {
+                    let wasLocked = self.totpStatus?.locked ?? false
+                    let nowLocked = totpRes.totpStatus?.locked ?? false
+                    self.totpStatus = totpRes.totpStatus
+                    if nowLocked {
+                        if !self.credentials.isEmpty {
+                            self.credentials = []
+                            self.audits = []
+                            self.pendingApprovals = []
+                            self.selection = nil
+                        }
+                        continue
+                    } else if wasLocked {
+                        self.reloadAll()
+                        continue
+                    }
+                }
                 if let res = try? await BrokerClient.callAsync(.pendingApprovals, timeoutSeconds: 3), res.ok {
                     if self.pendingApprovals != res.approvals {
                         self.pendingApprovals = res.approvals

@@ -89,9 +89,7 @@ do {
     _ = try vault.count()
 
     let approvalGate = ApprovalGate()
-    let bleManager = BLEProximityManager(root: opts.root)
-    let bleScanner = BLEProximityScanner(manager: bleManager)
-    bleScanner.start()
+    let totpManager = TOTPManager(root: opts.root, keyProvider: keyProvider)
 
     let auditStore = AuditStore(directory: auditDir)
     let registry = ProviderRegistry(customDirectory: opts.customProvidersDir)
@@ -102,8 +100,7 @@ do {
         registry: registry,
         mode: opts.mode,
         socketPath: opts.socketPath,
-        bleManager: bleManager,
-        bleScanTrigger: { bleScanner.triggerDiscoveryScan(durationSeconds: $0) }
+        totpManager: totpManager
     )
 
     let listener = try openListener(opts.socketPath, mode: opts.mode)
@@ -158,8 +155,7 @@ do {
         }
     }
 
-    // Keep RunLoop.main alive so IOBluetoothDeviceInquiry & remoteNameRequest delegates fire reliably.
-    withExtendedLifetime((bleScanner, router)) {
+    withExtendedLifetime(router) {
         RunLoop.main.add(NSMachPort(), forMode: .default)
         RunLoop.main.run()
     }

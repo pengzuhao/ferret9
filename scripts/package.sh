@@ -46,7 +46,6 @@ cat > "$APP/Contents/Info.plist" <<EOF
 <key>LSMinimumSystemVersion</key><string>14.0</string>
 <key>LSUIElement</key><false/>
 <key>LSBackgroundOnly</key><false/>
-<key>NSBluetoothAlwaysUsageDescription</key><string>Ferret9 uses passive Bluetooth proximity detection for optional walk-away vault auto-lock.</string>
 <key>NSPrincipalClass</key><string>NSApplication</string>${ICON_PLIST}
 </dict></plist>
 EOF
